@@ -1,44 +1,34 @@
 
-self.addEventListener("push", event => {
-  let data = {};
+self.addEventListener("push", function (event) {
+  var data = {};
 
   try {
     data = event.data ? event.data.json() : {};
-  } catch {
-    data = { body: event.data?.text() || "You received a message." };
+  } catch (error) {
+    data = {
+      body: "You received a new message!"
+    };
   }
 
   event.waitUntil(
-    self.registration.showNotification(data.title || "ZapChat", {
-      body: data.body || "You received a new message.",
-      icon: "/icon-192.png",
-      badge: "/icon-192.png",
-      data: { url: data.url || "/" }
-    })
+    self.registration.showNotification(
+      data.title || "ZapChat",
+      {
+        body: data.body || "You received a new message!",
+        data: {
+          url: data.url || "/"
+        }
+      }
+    )
   );
 });
 
-self.addEventListener("notificationclick", event => {
+self.addEventListener("notificationclick", function (event) {
   event.notification.close();
 
-  const target = new URL(
-    event.notification.data?.url || "/",
-    self.location.origin
-  ).href;
-
-  event.waitUntil((async () => {
-    const clientsList = await clients.matchAll({
-      type: "window",
-      includeUncontrolled: true
-    });
-
-    for (const client of clientsList) {
-      if (client.url.startsWith(self.location.origin) && "focus" in client) {
-        await client.focus();
-        return;
-      }
-    }
-
-    await clients.openWindow(target);
-  })());
+  event.waitUntil(
+    clients.openWindow(
+      event.notification.data.url || "/"
+    )
+  );
 });
