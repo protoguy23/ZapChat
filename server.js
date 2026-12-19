@@ -11,6 +11,7 @@ const cookie = require("cookie");
 const { rateLimit } = require("express-rate-limit");
 const { Server } = require("socket.io");
 const { createClient } = require("@libsql/client");
+const webpush = require("web-push");
 
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET;
