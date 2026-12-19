@@ -4,6 +4,7 @@ require("dotenv").config();
 const express = require("express");
 const http = require("http");
 const path = require("path");
+const crypto = require("crypto");
 const helmet = require("helmet");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
@@ -16,30 +17,28 @@ const webpush = require("web-push");
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET;
 const isProduction = process.env.NODE_ENV === "production";
-const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY;
-const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY;
-const VAPID_SUBJECT = process.env.VAPID_SUBJECT;
+
+if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
+  console.error("Missing Turso environment variables.");
+  process.exit(1);
+}
+if (!JWT_SECRET || JWT_SECRET.length < 32) {
+  console.error("JWT_SECRET must be at least 32 characters.");
+  process.exit(1);
+}
 
 const pushEnabled = Boolean(
-  VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY && VAPID_SUBJECT
+  process.env.VAPID_PUBLIC_KEY &&
+  process.env.VAPID_PRIVATE_KEY &&
+  process.env.VAPID_SUBJECT
 );
 
 if (pushEnabled) {
   webpush.setVapidDetails(
-    VAPID_SUBJECT,
-    VAPID_PUBLIC_KEY,
-    VAPID_PRIVATE_KEY
+    process.env.VAPID_SUBJECT,
+    process.env.VAPID_PUBLIC_KEY,
+    process.env.VAPID_PRIVATE_KEY
   );
-}
-
-if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
-  console.error("Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN environment variables.");
-  process.exit(1);
-}
-
-if (!JWT_SECRET || JWT_SECRET.length < 32) {
-  console.error("JWT_SECRET is missing or too short. Use a random secret of at least 32 characters.");
-  process.exit(1);
 }
 
 const db = createClient({
@@ -59,7 +58,7 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.socket.io"],
+      scriptSrc: ["'self'", "'unsafe-inline'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
       imgSrc: ["'self'", "data:"],
       connectSrc: ["'self'", "ws:", "wss:"]
@@ -100,30 +99,19 @@ function clearAuthCookie(res) {
 }
 
 function getTokenFromRequest(req) {
-  const raw = req.headers.cookie || "";
-  return cookie.parse(raw).zapchat_token;
+  return cookie.parse(req.headers.cookie || "").zapchat_token;
 }
 
 function requireAuth(req, res, next) {
   try {
     const token = getTokenFromRequest(req);
-
-    if (!token) {
-      return res.status(401).json({ error: "Please sign in." });
-    }
+    if (!token) return res.status(401).json({ error: "Please sign in." });
 
     const payload = jwt.verify(token, JWT_SECRET);
-
-    req.user = {
-      id: payload.sub,
-      username: payload.username
-    };
-
+    req.user = { id: payload.sub, username: payload.username };
     next();
   } catch {
-    return res.status(401).json({
-      error: "Your session expired. Please sign in again."
-    });
+    res.status(401).json({ error: "Your session expired. Please sign in again." });
   }
 }
 
@@ -141,7 +129,6 @@ async function isConversationMember(conversationId, userId) {
           WHERE id = ? AND (user1_id = ? OR user2_id = ?)`,
     args: [conversationId, userId, userId]
   });
-
   return result.rows.length > 0;
 }
 
@@ -153,7 +140,6 @@ async function initializeDatabase() {
       password_hash TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
-
     `CREATE TABLE IF NOT EXISTS conversations (
       id TEXT PRIMARY KEY,
       user1_id TEXT NOT NULL REFERENCES users(id),
@@ -162,7 +148,6 @@ async function initializeDatabase() {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       CHECK (user1_id <> user2_id)
     )`,
-
     `CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,
       conversation_id TEXT NOT NULL REFERENCES conversations(id),
@@ -170,19 +155,62 @@ async function initializeDatabase() {
       body TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
-
     `CREATE INDEX IF NOT EXISTS idx_messages_conversation
       ON messages(conversation_id, created_at)`,
-
     `CREATE INDEX IF NOT EXISTS idx_conversations_users
-      ON conversations(user1_id, user2_id)`
+      ON conversations(user1_id, user2_id)`,
+    `CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      subscription_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user
+      ON push_subscriptions(user_id)`
   ], "write");
 
   console.log("Turso database is ready.");
 }
 
+async function sendPushToUser(userId) {
+  if (!pushEnabled) return;
+
+  try {
+    const result = await db.execute({
+      sql: "SELECT endpoint, subscription_json FROM push_subscriptions WHERE user_id = ?",
+      args: [userId]
+    });
+
+    for (const row of result.rows) {
+      try {
+        const subscription = JSON.parse(row.subscription_json);
+
+        await webpush.sendNotification(
+          subscription,
+          JSON.stringify({
+            title: "ZapChat",
+            body: "You received a new message.",
+            url: "/"
+          })
+        );
+      } catch (error) {
+        if (error.statusCode === 404 || error.statusCode === 410) {
+          await db.execute({
+            sql: "DELETE FROM push_subscriptions WHERE endpoint = ?",
+            args: [row.endpoint]
+          });
+        } else {
+          console.error("Push delivery error:", error.message);
+        }
+      }
+    }
+  } catch (error) {
+    console.error("Push lookup error:", error);
+  }
+}
+
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, app: "ZapChat" });
+  res.json({ ok: true, app: "ZapChat", pushEnabled });
 });
 
 const authLimiter = rateLimit({
@@ -190,9 +218,7 @@ const authLimiter = rateLimit({
   limit: 30,
   standardHeaders: "draft-7",
   legacyHeaders: false,
-  message: {
-    error: "Too many attempts. Please try again later."
-  }
+  message: { error: "Too many attempts. Please try again later." }
 });
 
 app.post("/api/register", authLimiter, async (req, res) => {
@@ -218,12 +244,10 @@ app.post("/api/register", authLimiter, async (req, res) => {
     });
 
     if (existing.rows.length) {
-      return res.status(409).json({
-        error: "That username is already taken."
-      });
+      return res.status(409).json({ error: "That username is already taken." });
     }
 
-    const id = require("crypto").randomUUID();
+    const id = crypto.randomUUID();
     const passwordHash = await bcrypt.hash(password, 12);
 
     await db.execute({
@@ -232,22 +256,11 @@ app.post("/api/register", authLimiter, async (req, res) => {
     });
 
     const user = { id, username };
-
     setAuthCookie(res, user);
     res.status(201).json({ user });
-
   } catch (error) {
-    if (String(error.message).toLowerCase().includes("unique")) {
-      return res.status(409).json({
-        error: "That username is already taken."
-      });
-    }
-
     console.error("Registration error:", error);
-
-    res.status(500).json({
-      error: "Could not create your account."
-    });
+    res.status(500).json({ error: "Could not create your account." });
   }
 });
 
@@ -264,25 +277,15 @@ app.post("/api/login", authLimiter, async (req, res) => {
     const row = result.rows[0];
 
     if (!row || !(await bcrypt.compare(password, row.password_hash))) {
-      return res.status(401).json({
-        error: "Incorrect username or password."
-      });
+      return res.status(401).json({ error: "Incorrect username or password." });
     }
 
-    const user = {
-      id: row.id,
-      username: row.username
-    };
-
+    const user = { id: row.id, username: row.username };
     setAuthCookie(res, user);
     res.json({ user });
-
   } catch (error) {
     console.error("Login error:", error);
-
-    res.status(500).json({
-      error: "Could not sign in."
-    });
+    res.status(500).json({ error: "Could not sign in." });
   }
 });
 
@@ -297,14 +300,8 @@ app.get("/api/me", requireAuth, (req, res) => {
 
 app.get("/api/users", requireAuth, async (req, res) => {
   try {
-    const q = String(req.query.q || "")
-      .trim()
-      .replace(/^@/, "")
-      .slice(0, 20);
-
-    if (q.length < 2) {
-      return res.json({ users: [] });
-    }
+    const q = String(req.query.q || "").trim().replace(/^@/, "").slice(0, 20);
+    if (q.length < 2) return res.json({ users: [] });
 
     const result = await db.execute({
       sql: `SELECT id, username FROM users
@@ -320,13 +317,9 @@ app.get("/api/users", requireAuth, async (req, res) => {
         online: (onlineUsers.get(row.id) || 0) > 0
       }))
     });
-
   } catch (error) {
     console.error("User search error:", error);
-
-    res.status(500).json({
-      error: "Could not search users."
-    });
+    res.status(500).json({ error: "Could not search users." });
   }
 });
 
@@ -340,12 +333,7 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
             JOIN users u ON u.id = CASE WHEN c.user1_id = ? THEN c.user2_id ELSE c.user1_id END
             WHERE c.user1_id = ? OR c.user2_id = ?
             ORDER BY c.created_at DESC`,
-      args: [
-        req.user.id,
-        req.user.id,
-        req.user.id,
-        req.user.id
-      ]
+      args: [req.user.id, req.user.id, req.user.id, req.user.id]
     });
 
     const conversations = [];
@@ -374,13 +362,9 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
     }
 
     res.json({ conversations });
-
   } catch (error) {
     console.error("Conversation list error:", error);
-
-    res.status(500).json({
-      error: "Could not load conversations."
-    });
+    res.status(500).json({ error: "Could not load conversations." });
   }
 });
 
@@ -389,9 +373,7 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
     const otherId = String(req.params.userId);
 
     if (otherId === req.user.id) {
-      return res.status(400).json({
-        error: "You cannot start a chat with yourself."
-      });
+      return res.status(400).json({ error: "You cannot start a chat with yourself." });
     }
 
     const other = await db.execute({
@@ -400,9 +382,7 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
     });
 
     if (!other.rows.length) {
-      return res.status(404).json({
-        error: "User not found."
-      });
+      return res.status(404).json({ error: "User not found." });
     }
 
     const [a, b] = [req.user.id, otherId].sort();
@@ -418,12 +398,11 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
     if (found.rows.length) {
       id = found.rows[0].id;
     } else {
-      id = require("crypto").randomUUID();
+      id = crypto.randomUUID();
 
       await db.execute({
         sql: `INSERT OR IGNORE INTO conversations
-              (id, user1_id, user2_id, pair_key)
-              VALUES (?, ?, ?, ?)`,
+              (id, user1_id, user2_id, pair_key) VALUES (?, ?, ?, ?)`,
         args: [id, a, b, pairKey]
       });
 
@@ -445,28 +424,21 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
         }
       }
     });
-
   } catch (error) {
     console.error("Create conversation error:", error);
-
-    res.status(500).json({
-      error: "Could not open that conversation."
-    });
+    res.status(500).json({ error: "Could not open that conversation." });
   }
 });
 
 app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
   try {
     if (!(await isConversationMember(req.params.id, req.user.id))) {
-      return res.status(404).json({
-        error: "Conversation not found."
-      });
+      return res.status(404).json({ error: "Conversation not found." });
     }
 
     const result = await db.execute({
       sql: `SELECT id, sender_id, body, created_at
-            FROM messages
-            WHERE conversation_id = ?
+            FROM messages WHERE conversation_id = ?
             ORDER BY created_at DESC, rowid DESC LIMIT 100`,
       args: [req.params.id]
     });
@@ -479,21 +451,20 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
     }));
 
     res.json({ messages });
-
   } catch (error) {
     console.error("Message history error:", error);
-
-    res.status(500).json({
-      error: "Could not load messages."
-    });
+    res.status(500).json({ error: "Could not load messages." });
   }
 });
+
+/* PUSH NOTIFICATIONS */
+
 app.get("/api/push/key", requireAuth, (_req, res) => {
   if (!pushEnabled) {
-    return res.status(503).json({ error: "Push notifications are not configured yet." });
+    return res.status(503).json({ error: "Push notifications are not configured on the server." });
   }
 
-  res.json({ publicKey: VAPID_PUBLIC_KEY });
+  res.json({ publicKey: process.env.VAPID_PUBLIC_KEY });
 });
 
 app.post("/api/push/subscribe", requireAuth, async (req, res) => {
@@ -507,17 +478,20 @@ app.post("/api/push/subscribe", requireAuth, async (req, res) => {
     if (
       !subscription ||
       typeof subscription.endpoint !== "string" ||
-      !subscription.endpoint.startsWith("https://") ||
-      !subscription.keys?.p256dh ||
-      !subscription.keys?.auth
+      !subscription.keys ||
+      typeof subscription.keys.p256dh !== "string" ||
+      typeof subscription.keys.auth !== "string"
     ) {
       return res.status(400).json({ error: "Invalid push subscription." });
     }
 
     await db.execute({
-      sql: `INSERT OR REPLACE INTO push_subscriptions
+      sql: `INSERT INTO push_subscriptions
             (endpoint, user_id, subscription_json)
-            VALUES (?, ?, ?)`,
+            VALUES (?, ?, ?)
+            ON CONFLICT(endpoint) DO UPDATE SET
+              user_id = excluded.user_id,
+              subscription_json = excluded.subscription_json`,
       args: [
         subscription.endpoint,
         req.user.id,
@@ -527,8 +501,8 @@ app.post("/api/push/subscribe", requireAuth, async (req, res) => {
 
     res.json({ ok: true });
   } catch (error) {
-    console.error("Save push subscription error:", error);
-    res.status(500).json({ error: "Could not enable notifications." });
+    console.error("Push subscription error:", error);
+    res.status(500).json({ error: "Could not save notification subscription." });
   }
 });
 
@@ -536,86 +510,42 @@ app.post("/api/push/unsubscribe", requireAuth, async (req, res) => {
   try {
     const endpoint = String(req.body.endpoint || "");
 
-    await db.execute({
-      sql: "DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?",
-      args: [endpoint, req.user.id]
-    });
+    if (endpoint) {
+      await db.execute({
+        sql: "DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?",
+        args: [endpoint, req.user.id]
+      });
+    }
 
     res.json({ ok: true });
   } catch (error) {
-    console.error("Remove push subscription error:", error);
+    console.error("Push unsubscribe error:", error);
     res.status(500).json({ error: "Could not disable notifications." });
   }
 });
+
+/* SOCKET.IO */
+
 io.use((socket, next) => {
   try {
-    const cookies = cookie.parse(
-      socket.handshake.headers.cookie || ""
-    );
-
+    const cookies = cookie.parse(socket.handshake.headers.cookie || "");
     const token = cookies.zapchat_token;
 
-    if (!token) {
-      return next(new Error("Not signed in"));
-    }
+    if (!token) return next(new Error("Not signed in"));
 
     const payload = jwt.verify(token, JWT_SECRET);
-
-    socket.user = {
-      id: payload.sub,
-      username: payload.username
-    };
-
+    socket.user = { id: payload.sub, username: payload.username };
     next();
-
   } catch {
     next(new Error("Not signed in"));
   }
 });
-async function sendPushToUser(userId, message) {
-  if (!pushEnabled) return;
 
-  const result = await db.execute({
-    sql: "SELECT endpoint, subscription_json FROM push_subscriptions WHERE user_id = ?",
-    args: [userId]
-  });
-
-  const payload = JSON.stringify({
-    title: `New message from @${message.senderUsername}`,
-    body: message.body.slice(0, 120),
-    url: "/"
-  });
-
-  await Promise.all(result.rows.map(async row => {
-    try {
-      await webpush.sendNotification(
-        JSON.parse(row.subscription_json),
-        payload
-      );
-    } catch (error) {
-      console.error("Push delivery error:", error.statusCode || error.message);
-
-      if (error.statusCode === 404 || error.statusCode === 410) {
-        await db.execute({
-          sql: "DELETE FROM push_subscriptions WHERE endpoint = ?",
-          args: [row.endpoint]
-        });
-      }
-    }
-  }));
-}
 io.on("connection", socket => {
   const userId = socket.user.id;
 
-  onlineUsers.set(
-    userId,
-    (onlineUsers.get(userId) || 0) + 1
-  );
-
-  io.emit("presence", {
-    userId,
-    online: true
-  });
+  onlineUsers.set(userId, (onlineUsers.get(userId) || 0) + 1);
+  io.emit("presence", { userId, online: true });
 
   socket.on("join_conversation", async conversationId => {
     try {
@@ -624,56 +554,50 @@ io.on("connection", socket => {
       if (await isConversationMember(conversationId, userId)) {
         socket.join(`conversation:${conversationId}`);
       }
-
     } catch (error) {
       console.error("Join conversation error:", error);
     }
   });
 
   socket.on("send_message", async (data, acknowledge) => {
-    const ack = typeof acknowledge === "function"
-      ? acknowledge
-      : () => {};
+    const ack = typeof acknowledge === "function" ? acknowledge : () => {};
 
     try {
       const conversationId = String(data?.conversationId || "");
       const body = String(data?.body || "").trim();
 
       if (!conversationId || !body) {
-        return ack({
-          ok: false,
-          error: "Write a message first."
-        });
+        return ack({ ok: false, error: "Write a message first." });
       }
 
       if (body.length > 4000) {
-        return ack({
-          ok: false,
-          error: "Messages can be up to 4,000 characters."
-        });
+        return ack({ ok: false, error: "Messages can be up to 4,000 characters." });
       }
 
       if (!(await isConversationMember(conversationId, userId))) {
-        return ack({
-          ok: false,
-          error: "Conversation not found."
-        });
+        return ack({ ok: false, error: "Conversation not found." });
       }
 
-      const id = require("crypto").randomUUID();
+      const conversation = await db.execute({
+        sql: `SELECT user1_id, user2_id FROM conversations WHERE id = ?`,
+        args: [conversationId]
+      });
+
+      if (!conversation.rows.length) {
+        return ack({ ok: false, error: "Conversation not found." });
+      }
+
+      const c = conversation.rows[0];
+      const recipientId = c.user1_id === userId ? c.user2_id : c.user1_id;
+
+      const id = crypto.randomUUID();
       const createdAt = new Date().toISOString();
 
       await db.execute({
         sql: `INSERT INTO messages
               (id, conversation_id, sender_id, body, created_at)
               VALUES (?, ?, ?, ?, ?)`,
-        args: [
-          id,
-          conversationId,
-          userId,
-          body,
-          createdAt
-        ]
+        args: [id, conversationId, userId, body, createdAt]
       });
 
       const message = {
@@ -685,78 +609,45 @@ io.on("connection", socket => {
         createdAt
       };
 
-      io.to(`conversation:${conversationId}`).emit(
-        "new_message",
-        message
-      );
-const recipientResult = await db.execute({
-  sql: `SELECT CASE WHEN user1_id = ? THEN user2_id ELSE user1_id END AS recipient_id
-        FROM conversations WHERE id = ?`,
-  args: [userId, conversationId]
-});
+      io.to(`conversation:${conversationId}`).emit("new_message", message);
 
-const recipientId = recipientResult.rows[0]?.recipient_id;
-
-if (recipientId) {
-  sendPushToUser(recipientId, message).catch(error => {
-    console.error("Push notification error:", error);
-  });
-}
-      ack({
-        ok: true,
-        message
+      // Push is sent only to the other participant.
+      sendPushToUser(recipientId).catch(error => {
+        console.error("Push send error:", error);
       });
 
+      ack({ ok: true, message });
     } catch (error) {
       console.error("Send message error:", error);
-
-      ack({
-        ok: false,
-        error: "Message could not be sent. Please try again."
-      });
+      ack({ ok: false, error: "Message could not be sent. Please try again." });
     }
   });
 
   socket.on("disconnect", () => {
-    const count = Math.max(
-      0,
-      (onlineUsers.get(userId) || 1) - 1
-    );
+    const count = Math.max(0, (onlineUsers.get(userId) || 1) - 1);
 
-    if (count === 0) {
-      onlineUsers.delete(userId);
-    } else {
-      onlineUsers.set(userId, count);
-    }
+    if (count === 0) onlineUsers.delete(userId);
+    else onlineUsers.set(userId, count);
 
-    io.emit("presence", {
-      userId,
-      online: count > 0
-    });
+    io.emit("presence", { userId, online: count > 0 });
   });
 });
 
 app.get("*", (req, res, next) => {
-  if (req.path.startsWith("/api/")) {
-    return next();
-  }
-
-  res.sendFile(
-    path.join(__dirname, "public", "index.html")
-  );
+  if (req.path.startsWith("/api/")) return next();
+  res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
 app.use((err, _req, res, _next) => {
   console.error(err);
-  res.status(500).json({
-    error: "Something went wrong."
-  });
+  res.status(500).json({ error: "Something went wrong." });
 });
 
 initializeDatabase()
   .then(() => {
     server.listen(PORT, "0.0.0.0", () => {
       console.log(`ZapChat is running on port ${PORT}`);
+      console.log(`Push notifications: ${pushEnabled ? "enabled" : "not configured"}`);
     });
   })
   .catch(error => {
