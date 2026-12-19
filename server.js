@@ -488,7 +488,65 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
     });
   }
 });
+app.get("/api/push/key", requireAuth, (_req, res) => {
+  if (!pushEnabled) {
+    return res.status(503).json({ error: "Push notifications are not configured yet." });
+  }
 
+  res.json({ publicKey: VAPID_PUBLIC_KEY });
+});
+
+app.post("/api/push/subscribe", requireAuth, async (req, res) => {
+  try {
+    if (!pushEnabled) {
+      return res.status(503).json({ error: "Push notifications are not configured." });
+    }
+
+    const subscription = req.body.subscription;
+
+    if (
+      !subscription ||
+      typeof subscription.endpoint !== "string" ||
+      !subscription.endpoint.startsWith("https://") ||
+      !subscription.keys?.p256dh ||
+      !subscription.keys?.auth
+    ) {
+      return res.status(400).json({ error: "Invalid push subscription." });
+    }
+
+    await db.execute({
+      sql: `INSERT OR REPLACE INTO push_subscriptions
+            (endpoint, user_id, subscription_json)
+            VALUES (?, ?, ?)`,
+      args: [
+        subscription.endpoint,
+        req.user.id,
+        JSON.stringify(subscription)
+      ]
+    });
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Save push subscription error:", error);
+    res.status(500).json({ error: "Could not enable notifications." });
+  }
+});
+
+app.post("/api/push/unsubscribe", requireAuth, async (req, res) => {
+  try {
+    const endpoint = String(req.body.endpoint || "");
+
+    await db.execute({
+      sql: "DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?",
+      args: [endpoint, req.user.id]
+    });
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Remove push subscription error:", error);
+    res.status(500).json({ error: "Could not disable notifications." });
+  }
+});
 io.use((socket, next) => {
   try {
     const cookies = cookie.parse(
@@ -514,7 +572,38 @@ io.use((socket, next) => {
     next(new Error("Not signed in"));
   }
 });
+async function sendPushToUser(userId, message) {
+  if (!pushEnabled) return;
 
+  const result = await db.execute({
+    sql: "SELECT endpoint, subscription_json FROM push_subscriptions WHERE user_id = ?",
+    args: [userId]
+  });
+
+  const payload = JSON.stringify({
+    title: `New message from @${message.senderUsername}`,
+    body: message.body.slice(0, 120),
+    url: "/"
+  });
+
+  await Promise.all(result.rows.map(async row => {
+    try {
+      await webpush.sendNotification(
+        JSON.parse(row.subscription_json),
+        payload
+      );
+    } catch (error) {
+      console.error("Push delivery error:", error.statusCode || error.message);
+
+      if (error.statusCode === 404 || error.statusCode === 410) {
+        await db.execute({
+          sql: "DELETE FROM push_subscriptions WHERE endpoint = ?",
+          args: [row.endpoint]
+        });
+      }
+    }
+  }));
+}
 io.on("connection", socket => {
   const userId = socket.user.id;
 
@@ -600,7 +689,19 @@ io.on("connection", socket => {
         "new_message",
         message
       );
+const recipientResult = await db.execute({
+  sql: `SELECT CASE WHEN user1_id = ? THEN user2_id ELSE user1_id END AS recipient_id
+        FROM conversations WHERE id = ?`,
+  args: [userId, conversationId]
+});
 
+const recipientId = recipientResult.rows[0]?.recipient_id;
+
+if (recipientId) {
+  sendPushToUser(recipientId, message).catch(error => {
+    console.error("Push notification error:", error);
+  });
+}
       ack({
         ok: true,
         message
