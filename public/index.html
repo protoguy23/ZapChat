@@ -263,6 +263,94 @@ async function enterApp(user){
  await loadConversations();
 }
 
+// ===== ZAPCHAT MESSAGE NOTIFICATIONS =====
+
+let notificationPermissionAsked = false;
+
+async function enableNotifications() {
+  if (!("Notification" in window)) {
+    notice("This browser does not support notifications.");
+    return;
+  }
+
+  if (Notification.permission === "default" && !notificationPermissionAsked) {
+    notificationPermissionAsked = true;
+    const permission = await Notification.requestPermission();
+
+    if (permission === "granted") {
+      notice("Notifications enabled!");
+    } else {
+      notice("Notifications are disabled.");
+    }
+  }
+}
+
+function playNotificationSound() {
+  try {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+
+    const audio = new AudioContext();
+    const oscillator = audio.createOscillator();
+    const gain = audio.createGain();
+
+    oscillator.connect(gain);
+    gain.connect(audio.destination);
+
+    oscillator.frequency.value = 740;
+    gain.gain.setValueAtTime(0.12, audio.currentTime);
+    gain.gain.exponentialRampToValueAtTime(
+      0.001,
+      audio.currentTime + 0.25
+    );
+
+    oscillator.start();
+    oscillator.stop(audio.currentTime + 0.25);
+    oscillator.onended = () => audio.close();
+  } catch (error) {
+    console.log("Notification sound unavailable.");
+  }
+}
+
+function notifyNewMessage(message) {
+  // Ignore messages sent by yourself.
+  if (message.senderId === state.user?.id) return;
+
+  // Only notify when the message is not in the conversation currently open.
+  const isCurrentChat =
+    state.current &&
+    message.conversationId === state.current.id;
+
+  if (isCurrentChat && !document.hidden) return;
+
+  playNotificationSound();
+
+  if (
+    "Notification" in window &&
+    Notification.permission === "granted"
+  ) {
+    const notification = new Notification(
+      "New message from " + (message.senderUsername || "Someone"),
+      {
+        body: message.body,
+        icon: "/favicon.ico",
+        tag: "zapchat-" + message.conversationId
+      }
+    );
+
+    notification.onclick = () => {
+      window.focus();
+      notification.close();
+
+      const conversation = state.conversations.find(
+        c => c.id === message.conversationId
+      );
+
+      if (conversation) openConversation(conversation);
+    };
+  }
+}
+
 function connectSocket(){
  if(state.socket) state.socket.disconnect();
  state.socket=io();
