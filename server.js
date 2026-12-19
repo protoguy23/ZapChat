@@ -1,0 +1,464 @@
+require("dotenv").config();
+
+const express = require("express");
+const http = require("http");
+const path = require("path");
+const helmet = require("helmet");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const cookie = require("cookie");
+const { rateLimit } = require("express-rate-limit");
+const { Server } = require("socket.io");
+const { createClient } = require("@libsql/client");
+
+const PORT = process.env.PORT || 3000;
+const JWT_SECRET = process.env.JWT_SECRET;
+const isProduction = process.env.NODE_ENV === "production";
+
+if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
+  console.error("Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN environment variables.");
+  process.exit(1);
+}
+if (!JWT_SECRET || JWT_SECRET.length < 32) {
+  console.error("JWT_SECRET is missing or too short. Use a random secret of at least 32 characters.");
+  process.exit(1);
+}
+
+const db = createClient({
+  url: process.env.TURSO_DATABASE_URL,
+  authToken: process.env.TURSO_AUTH_TOKEN
+});
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+const onlineUsers = new Map();
+
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "https://cdn.socket.io"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", "data:"],
+      connectSrc: ["'self'", "ws:", "wss:"]
+    }
+  }
+}));
+app.use(express.json({ limit: "20kb" }));
+app.use(express.static(path.join(__dirname, "public")));
+
+const authCookieOptions = {
+  httpOnly: true,
+  secure: isProduction,
+  sameSite: "lax",
+  path: "/",
+  maxAge: 7 * 24 * 60 * 60 * 1000
+};
+
+function makeToken(user) {
+  return jwt.sign(
+    { sub: user.id, username: user.username },
+    JWT_SECRET,
+    { expiresIn: "7d" }
+  );
+}
+
+function setAuthCookie(res, user) {
+  res.cookie("zapchat_token", makeToken(user), authCookieOptions);
+}
+
+function clearAuthCookie(res) {
+  res.clearCookie("zapchat_token", {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: "lax",
+    path: "/"
+  });
+}
+
+function getTokenFromRequest(req) {
+  const raw = req.headers.cookie || "";
+  return cookie.parse(raw).zapchat_token;
+}
+
+function requireAuth(req, res, next) {
+  try {
+    const token = getTokenFromRequest(req);
+    if (!token) return res.status(401).json({ error: "Please sign in." });
+    const payload = jwt.verify(token, JWT_SECRET);
+    req.user = { id: payload.sub, username: payload.username };
+    next();
+  } catch {
+    return res.status(401).json({ error: "Your session expired. Please sign in again." });
+  }
+}
+
+function cleanUsername(value) {
+  return String(value || "").trim().replace(/^@/, "");
+}
+
+function validUsername(value) {
+  return /^[a-zA-Z0-9_]{3,20}$/.test(value);
+}
+
+async function isConversationMember(conversationId, userId) {
+  const result = await db.execute({
+    sql: `SELECT id FROM conversations
+          WHERE id = ? AND (user1_id = ? OR user2_id = ?)`,
+    args: [conversationId, userId, userId]
+  });
+  return result.rows.length > 0;
+}
+
+async function initializeDatabase() {
+  await db.batch([
+    `CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      password_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
+    `CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY,
+      user1_id TEXT NOT NULL REFERENCES users(id),
+      user2_id TEXT NOT NULL REFERENCES users(id),
+      pair_key TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      CHECK (user1_id <> user2_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id),
+      sender_id TEXT NOT NULL REFERENCES users(id),
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_messages_conversation
+      ON messages(conversation_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_conversations_users
+      ON conversations(user1_id, user2_id)`
+  ], "write");
+  console.log("Turso database is ready.");
+}
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true, app: "ZapChat" });
+});
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "Too many attempts. Please try again later." }
+});
+
+app.post("/api/register", authLimiter, async (req, res) => {
+  try {
+    const username = cleanUsername(req.body.username);
+    const password = String(req.body.password || "");
+
+    if (!validUsername(username)) {
+      return res.status(400).json({
+        error: "Username must be 3–20 characters using letters, numbers or underscores."
+      });
+    }
+    if (password.length < 8 || password.length > 72) {
+      return res.status(400).json({ error: "Password must be between 8 and 72 characters." });
+    }
+
+    const existing = await db.execute({
+      sql: "SELECT id FROM users WHERE username = ? COLLATE NOCASE",
+      args: [username]
+    });
+    if (existing.rows.length) {
+      return res.status(409).json({ error: "That username is already taken." });
+    }
+
+    const id = require("crypto").randomUUID();
+    const passwordHash = await bcrypt.hash(password, 12);
+    await db.execute({
+      sql: "INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)",
+      args: [id, username, passwordHash]
+    });
+
+    const user = { id, username };
+    setAuthCookie(res, user);
+    res.status(201).json({ user });
+  } catch (error) {
+    if (String(error.message).toLowerCase().includes("unique")) {
+      return res.status(409).json({ error: "That username is already taken." });
+    }
+    console.error("Registration error:", error);
+    res.status(500).json({ error: "Could not create your account." });
+  }
+});
+
+app.post("/api/login", authLimiter, async (req, res) => {
+  try {
+    const username = cleanUsername(req.body.username);
+    const password = String(req.body.password || "");
+    const result = await db.execute({
+      sql: "SELECT id, username, password_hash FROM users WHERE username = ? COLLATE NOCASE",
+      args: [username]
+    });
+    const row = result.rows[0];
+
+    if (!row || !(await bcrypt.compare(password, row.password_hash))) {
+      return res.status(401).json({ error: "Incorrect username or password." });
+    }
+
+    const user = { id: row.id, username: row.username };
+    setAuthCookie(res, user);
+    res.json({ user });
+  } catch (error) {
+    console.error("Login error:", error);
+    res.status(500).json({ error: "Could not sign in." });
+  }
+});
+
+app.post("/api/logout", (_req, res) => {
+  clearAuthCookie(res);
+  res.json({ ok: true });
+});
+
+app.get("/api/me", requireAuth, (req, res) => {
+  res.json({ user: req.user });
+});
+
+app.get("/api/users", requireAuth, async (req, res) => {
+  try {
+    const q = String(req.query.q || "").trim().replace(/^@/, "").slice(0, 20);
+    if (q.length < 2) return res.json({ users: [] });
+
+    const result = await db.execute({
+      sql: `SELECT id, username FROM users
+            WHERE username LIKE ? COLLATE NOCASE AND id <> ?
+            ORDER BY username LIMIT 20`,
+      args: [`%${q}%`, req.user.id]
+    });
+    res.json({
+      users: result.rows.map(row => ({
+        id: row.id,
+        username: row.username,
+        online: (onlineUsers.get(row.id) || 0) > 0
+      }))
+    });
+  } catch (error) {
+    console.error("User search error:", error);
+    res.status(500).json({ error: "Could not search users." });
+  }
+});
+
+app.get("/api/conversations", requireAuth, async (req, res) => {
+  try {
+    const result = await db.execute({
+      sql: `SELECT c.id, c.user1_id, c.user2_id, c.created_at,
+                   CASE WHEN c.user1_id = ? THEN c.user2_id ELSE c.user1_id END AS other_id,
+                   u.username AS other_username
+            FROM conversations c
+            JOIN users u ON u.id = CASE WHEN c.user1_id = ? THEN c.user2_id ELSE c.user1_id END
+            WHERE c.user1_id = ? OR c.user2_id = ?
+            ORDER BY c.created_at DESC`,
+      args: [req.user.id, req.user.id, req.user.id, req.user.id]
+    });
+
+    const conversations = [];
+    for (const row of result.rows) {
+      const latest = await db.execute({
+        sql: `SELECT body, sender_id, created_at FROM messages
+              WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+        args: [row.id]
+      });
+      const last = latest.rows[0];
+      conversations.push({
+        id: row.id,
+        otherUser: {
+          id: row.other_id,
+          username: row.other_username,
+          online: (onlineUsers.get(row.other_id) || 0) > 0
+        },
+        lastMessage: last ? last.body : "",
+        lastMessageAt: last ? last.created_at : row.created_at,
+        lastMessageMine: last ? last.sender_id === req.user.id : false
+      });
+    }
+    res.json({ conversations });
+  } catch (error) {
+    console.error("Conversation list error:", error);
+    res.status(500).json({ error: "Could not load conversations." });
+  }
+});
+
+app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
+  try {
+    const otherId = String(req.params.userId);
+    if (otherId === req.user.id) {
+      return res.status(400).json({ error: "You cannot start a chat with yourself." });
+    }
+
+    const other = await db.execute({
+      sql: "SELECT id, username FROM users WHERE id = ?",
+      args: [otherId]
+    });
+    if (!other.rows.length) return res.status(404).json({ error: "User not found." });
+
+    const [a, b] = [req.user.id, otherId].sort();
+    const pairKey = `${a}:${b}`;
+    let found = await db.execute({
+      sql: "SELECT id FROM conversations WHERE pair_key = ?",
+      args: [pairKey]
+    });
+
+    let id;
+    if (found.rows.length) {
+      id = found.rows[0].id;
+    } else {
+      id = require("crypto").randomUUID();
+      await db.execute({
+        sql: `INSERT OR IGNORE INTO conversations
+              (id, user1_id, user2_id, pair_key) VALUES (?, ?, ?, ?)`,
+        args: [id, a, b, pairKey]
+      });
+      found = await db.execute({
+        sql: "SELECT id FROM conversations WHERE pair_key = ?",
+        args: [pairKey]
+      });
+      id = found.rows[0].id;
+    }
+
+    res.json({
+      conversation: {
+        id,
+        otherUser: {
+          id: other.rows[0].id,
+          username: other.rows[0].username,
+          online: (onlineUsers.get(otherId) || 0) > 0
+        }
+      }
+    });
+  } catch (error) {
+    console.error("Create conversation error:", error);
+    res.status(500).json({ error: "Could not open that conversation." });
+  }
+});
+
+app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
+  try {
+    if (!(await isConversationMember(req.params.id, req.user.id))) {
+      return res.status(404).json({ error: "Conversation not found." });
+    }
+    const result = await db.execute({
+      sql: `SELECT id, sender_id, body, created_at
+            FROM messages WHERE conversation_id = ?
+            ORDER BY created_at DESC, rowid DESC LIMIT 100`,
+      args: [req.params.id]
+    });
+    const messages = result.rows.reverse().map(row => ({
+      id: row.id,
+      senderId: row.sender_id,
+      body: row.body,
+      createdAt: row.created_at
+    }));
+    res.json({ messages });
+  } catch (error) {
+    console.error("Message history error:", error);
+    res.status(500).json({ error: "Could not load messages." });
+  }
+});
+
+io.use((socket, next) => {
+  try {
+    const cookies = cookie.parse(socket.handshake.headers.cookie || "");
+    const token = cookies.zapchat_token;
+    if (!token) return next(new Error("Not signed in"));
+    const payload = jwt.verify(token, JWT_SECRET);
+    socket.user = { id: payload.sub, username: payload.username };
+    next();
+  } catch {
+    next(new Error("Not signed in"));
+  }
+});
+
+io.on("connection", socket => {
+  const userId = socket.user.id;
+  onlineUsers.set(userId, (onlineUsers.get(userId) || 0) + 1);
+  io.emit("presence", { userId, online: true });
+
+  socket.on("join_conversation", async conversationId => {
+    try {
+      if (typeof conversationId !== "string") return;
+      if (await isConversationMember(conversationId, userId)) {
+        socket.join(`conversation:${conversationId}`);
+      }
+    } catch (error) {
+      console.error("Join conversation error:", error);
+    }
+  });
+
+  socket.on("send_message", async (data, acknowledge) => {
+    const ack = typeof acknowledge === "function" ? acknowledge : () => {};
+    try {
+      const conversationId = String(data?.conversationId || "");
+      const body = String(data?.body || "").trim();
+
+      if (!conversationId || !body) return ack({ ok: false, error: "Write a message first." });
+      if (body.length > 4000) return ack({ ok: false, error: "Messages can be up to 4,000 characters." });
+      if (!(await isConversationMember(conversationId, userId))) {
+        return ack({ ok: false, error: "Conversation not found." });
+      }
+
+      const id = require("crypto").randomUUID();
+      const createdAt = new Date().toISOString();
+      await db.execute({
+        sql: "INSERT INTO messages (id, conversation_id, sender_id, body, created_at) VALUES (?, ?, ?, ?, ?)",
+        args: [id, conversationId, userId, body, createdAt]
+      });
+
+      const message = {
+        id,
+        conversationId,
+        senderId: userId,
+        senderUsername: socket.user.username,
+        body,
+        createdAt
+      };
+      io.to(`conversation:${conversationId}`).emit("new_message", message);
+      ack({ ok: true, message });
+    } catch (error) {
+      console.error("Send message error:", error);
+      ack({ ok: false, error: "Message could not be sent. Please try again." });
+    }
+  });
+
+  socket.on("disconnect", () => {
+    const count = Math.max(0, (onlineUsers.get(userId) || 1) - 1);
+    if (count === 0) onlineUsers.delete(userId);
+    else onlineUsers.set(userId, count);
+    io.emit("presence", { userId, online: count > 0 });
+  });
+});
+
+app.get("*", (req, res, next) => {
+  if (req.path.startsWith("/api/")) return next();
+  res.sendFile(path.join(__dirname, "public", "index.html"));
+});
+
+app.use((err, _req, res, _next) => {
+  console.error(err);
+  res.status(500).json({ error: "Something went wrong." });
+});
+
+initializeDatabase()
+  .then(() => {
+    server.listen(PORT, "0.0.0.0", () => {
+      console.log(`ZapChat is running on port ${PORT}`);
+    });
+  })
+  .catch(error => {
+    console.error("Could not initialize Turso:", error);
+    process.exit(1);
+  });
