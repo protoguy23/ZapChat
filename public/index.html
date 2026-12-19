@@ -85,6 +85,32 @@ button,input{font:inherit}button{cursor:pointer}
  .mobile-back{display:block}.messages{padding:18px 13px}.message{max-width:85%}
  .header{padding:0 12px}.composer{padding:12px}
 }
+ /* ZapChat scrolling fix */
+html, body {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#app {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+
+main, .main, .chat-area {
+  min-height: 0;
+}
+
+.messages, #messages, .message-list {
+  min-height: 0;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.chat-input, .message-form, .input-area {
+  flex-shrink: 0;
+}
 </style>
 </head>
 <body>
