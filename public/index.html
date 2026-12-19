@@ -1,265 +1,513 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ZapChat</title>
+<script src="/socket.io/socket.io.js"></script>
 <style>
 *{box-sizing:border-box}
-[hidden]{display:none!important}
-body{margin:0;background:#090b12;color:#f5f5fa;font-family:Arial,sans-serif}
+:root{--bg:#090b10;--panel:#11151d;--panel2:#171d27;--border:#252d39;--text:#f4f6fb;--muted:#8994a5;--green:#20d99a;--green2:#13b981;--danger:#ff647c}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,sans-serif;height:100dvh;overflow:hidden}
 button,input{font:inherit}
-button{border:0;border-radius:10px;padding:12px;background:#7655ee;color:white;font-weight:bold;cursor:pointer}
-button:disabled{opacity:.5}
-input{background:#151925;color:white;border:1px solid #30374a;padding:13px;border-radius:10px;width:100%;outline:none}
-input:focus{border-color:#7655ee}
-.auth{width:min(420px,92%);margin:10vh auto;background:#111622;padding:28px;border:1px solid #292f40;border-radius:20px}
-.logo{font-size:30px;font-weight:900;margin-bottom:8px}
-.logo span{color:#967cff}
-.muted{color:#9299aa;margin-bottom:25px}
-.tabs{display:flex;gap:8px;margin-bottom:20px}
-.tabs button{flex:1;background:#202638}
-.tabs button.active{background:#7655ee}
-.field{margin:14px 0}
-label{display:block;color:#aab0c0;font-size:13px;margin-bottom:7px}
-.wide{width:100%;margin-top:10px}
-.status{color:#ff9696;font-size:13px;min-height:24px;margin-top:12px}
-.app{height:100vh;display:grid;grid-template-columns:300px 1fr;background:#111622;max-width:1200px;margin:auto}
-.sidebar{border-right:1px solid #292f40;min-height:0;overflow:auto}
-.top{padding:20px;border-bottom:1px solid #292f40;display:flex;justify-content:space-between;align-items:center}
-.top .logo{font-size:23px;margin:0}
-.logout{background:#252c3b;padding:9px}
-.search{padding:14px}
-.results{padding:0 12px}
-.person{display:block;width:100%;text-align:left;background:#1b2231;margin:6px 0}
-.chat{display:flex;flex-direction:column;min-width:0;min-height:0}
-.chathead{padding:23px;border-bottom:1px solid #292f40;font-weight:bold}
-.empty{margin:auto;text-align:center;color:#9299aa;padding:20px}
-.messages{flex:1;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:10px}
-.bubble{background:#252d40;padding:12px 15px;border-radius:15px;max-width:75%;overflow-wrap:anywhere;white-space:pre-wrap;align-self:flex-start}
-.mine{background:#6546d8;align-self:flex-end}
-.composer{display:flex;gap:10px;padding:14px;border-top:1px solid #292f40}
-.composer input{flex:1}
-.composer button{min-width:75px}
-@media(max-width:650px){.app{grid-template-columns:115px 1fr}.top{padding:12px;display:block}.top .logo{font-size:19px}.logout{margin-top:9px}.search{padding:7px}.results{padding:0 5px}.person{font-size:12px;padding:9px 5px;overflow-wrap:anywhere}.chathead{padding:17px}.messages{padding:12px}.bubble{max-width:90%}.composer{padding:8px;gap:6px}.composer button{min-width:60px}}
+button{cursor:pointer}
+.hidden{display:none!important}
+#authScreen{height:100dvh;display:grid;place-items:center;padding:20px;overflow:auto}
+.auth-card{width:min(410px,100%);background:var(--panel);border:1px solid var(--border);border-radius:22px;padding:32px;box-shadow:0 25px 80px #0007}
+.logo{display:flex;align-items:center;gap:12px;font-size:25px;font-weight:800;letter-spacing:-1px}
+.logo-icon{width:44px;height:44px;border-radius:14px;background:var(--green);display:grid;place-items:center;color:#07130f;font-size:23px}
+.auth-sub{color:var(--muted);margin:12px 0 27px;font-size:14px}
+.auth-card h2{margin:0 0 7px;font-size:22px}
+.field{margin-top:17px}
+.field label{display:block;color:#b6c0cf;font-size:13px;margin-bottom:8px}
+.field input,.search input,.composer input{width:100%;border:1px solid var(--border);background:#0b0f16;color:var(--text);padding:13px 14px;border-radius:11px;outline:none}
+.field input:focus,.search input:focus,.composer input:focus{border-color:var(--green)}
+.primary{width:100%;border:0;background:var(--green);color:#06130e;font-weight:800;border-radius:11px;padding:14px;margin-top:22px}
+.primary:hover{background:var(--green2)}
+.auth-switch{text-align:center;color:var(--muted);font-size:13px;margin-top:20px}
+.link{background:none;border:0;color:var(--green);font-weight:700}
+.error{color:var(--danger);font-size:13px;min-height:18px;margin-top:12px}
+#app{height:100dvh;display:flex;max-width:1500px;margin:auto}
+.sidebar{width:360px;max-width:42%;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;min-width:0}
+.topbar{padding:19px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+.topbar .logo{font-size:21px}
+.topbar .logo-icon{width:36px;height:36px;font-size:19px}
+.icon-btn{border:1px solid var(--border);background:var(--panel2);color:var(--muted);width:37px;height:37px;border-radius:10px}
+.icon-btn:hover{color:var(--green);border-color:var(--green)}
+.me{padding:12px 17px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:11px}
+.avatar{width:42px;height:42px;border-radius:50%;background:#173d35;color:var(--green);display:grid;place-items:center;font-weight:800;flex-shrink:0}
+.me-info{flex:1;min-width:0}
+.me-info strong,.chat-info strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.muted{color:var(--muted);font-size:12px;margin-top:4px}
+.search{padding:13px}
+.search input{padding:12px 14px}
+.section-label{padding:8px 17px;color:var(--muted);font-size:11px;font-weight:800;letter-spacing:1.3px}
+#chatList{overflow-y:auto;flex:1}
+.chat-item{padding:13px 16px;display:flex;align-items:center;gap:12px;cursor:pointer;border-bottom:1px solid #ffffff08}
+.chat-item:hover,.chat-item.active{background:var(--panel2)}
+.chat-info{min-width:0;flex:1}
+.chat-preview{color:var(--muted);font-size:12px;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{width:8px;height:8px;background:var(--green);border-radius:50%;display:inline-block;margin-right:5px}
+.chat-area{flex:1;min-width:0;display:flex;flex-direction:column;background:#0c1017}
+.empty{flex:1;display:grid;place-items:center;text-align:center;padding:25px;color:var(--muted)}
+.empty-icon{font-size:54px;margin-bottom:15px}
+.empty h2{color:var(--text);margin:0 0 8px}
+.chat-header{padding:14px 20px;background:var(--panel);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px}
+.chat-header .avatar{width:40px;height:40px}
+#messages{flex:1;overflow-y:auto;padding:22px;display:flex;flex-direction:column;gap:10px}
+.message{max-width:min(75%,520px);padding:11px 14px;border-radius:14px;background:var(--panel2);align-self:flex-start;overflow-wrap:anywhere;white-space:pre-wrap}
+.message.mine{align-self:flex-end;background:#124c3c}
+.message-time{font-size:10px;color:#a5b4b0;text-align:right;margin-top:6px}
+.composer{padding:14px 18px;background:var(--panel);border-top:1px solid var(--border);display:flex;gap:10px}
+.composer input{flex:1;min-width:0}
+.composer button{border:0;background:var(--green);color:#06130e;border-radius:11px;padding:0 22px;font-weight:800}
+.mobile-back{display:none}
+#notice{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#202a35;border:1px solid var(--border);padding:12px 18px;border-radius:12px;font-size:13px;z-index:10;max-width:90%;text-align:center}
+@media(max-width:650px){
+ .sidebar{width:100%;max-width:100%;border:0}
+ .chat-area{display:none}
+ #app.chat-open .sidebar{display:none}
+ #app.chat-open .chat-area{display:flex;width:100%}
+ .mobile-back{display:block}
+ .message{max-width:88%}
+}
 </style>
 </head>
 <body>
 
-<section id="auth" class="auth">
- <div class="logo">Zap<span>Chat</span></div>
- <div class="muted">A quieter place to talk.</div>
- <div class="tabs">
-  <button id="loginTab" class="active" type="button">Log in</button>
-  <button id="registerTab" type="button">Create account</button>
+<section id="authScreen">
+ <div class="auth-card">
+  <div class="logo"><div class="logo-icon">✉</div>ZapChat</div>
+  <p class="auth-sub">Your conversations. Your people. One place.</p>
+
+  <div id="loginForm">
+   <h2>Welcome back</h2>
+   <div class="muted">Sign in to continue to ZapChat.</div>
+   <div class="field">
+    <label for="loginUsername">Username</label>
+    <input id="loginUsername" autocomplete="username" placeholder="Your username">
+   </div>
+   <div class="field">
+    <label for="loginPassword">Password</label>
+    <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Your password">
+   </div>
+   <button class="primary" id="loginButton">Sign in</button>
+   <div class="error" id="loginError"></div>
+   <div class="auth-switch">New to ZapChat? <button class="link" id="showRegister">Create an account</button></div>
+  </div>
+
+  <div id="registerForm" class="hidden">
+   <h2>Create your account</h2>
+   <div class="muted">Join your friends on ZapChat.</div>
+   <div class="field">
+    <label for="registerUsername">Username</label>
+    <input id="registerUsername" autocomplete="username" maxlength="20" placeholder="Choose a username">
+   </div>
+   <div class="field">
+    <label for="registerPassword">Password</label>
+    <input id="registerPassword" type="password" autocomplete="new-password" placeholder="At least 8 characters">
+   </div>
+   <button class="primary" id="registerButton">Create account</button>
+   <div class="error" id="registerError"></div>
+   <div class="auth-switch">Already have an account? <button class="link" id="showLogin">Sign in</button></div>
+  </div>
  </div>
- <form id="authForm">
-  <div class="field">
-   <label for="username">Username</label>
-   <input id="username" required minlength="3" maxlength="20" autocomplete="username">
-  </div>
-  <div class="field">
-   <label for="password">Password</label>
-   <input id="password" type="password" required minlength="8" autocomplete="current-password">
-  </div>
-  <button id="authButton" class="wide" type="submit">Log in</button>
- </form>
- <div id="authStatus" class="status"></div>
 </section>
 
-<section id="app" class="app" hidden>
+<main id="app" class="hidden">
  <aside class="sidebar">
-  <div class="top">
-   <div class="logo">Zap<span>Chat</span></div>
-   <button id="logout" class="logout" type="button">Log out</button>
+  <div class="topbar">
+   <div class="logo"><div class="logo-icon">✉</div>ZapChat</div>
+   <button class="icon-btn" id="logoutButton" title="Sign out">↗</button>
+  </div>
+  <div class="me">
+   <div class="avatar" id="myAvatar">?</div>
+   <div class="me-info"><strong id="myUsername">User</strong><div class="muted">● Online</div></div>
   </div>
   <div class="search">
-   <input id="search" placeholder="Find people...">
+   <input id="searchInput" placeholder="Search people...">
   </div>
-  <div id="results" class="results"></div>
+  <div class="section-label" id="listHeading">CHATS</div>
+  <div id="chatList"></div>
  </aside>
- <main class="chat">
-  <div id="chatHead" class="chathead">Your messages</div>
-  <div id="empty" class="empty">Welcome to ZapChat!<br>Find someone to start chatting.</div>
-  <div id="messages" class="messages" hidden></div>
-  <form id="composer" class="composer" hidden>
-   <input id="message" placeholder="Write a message..." maxlength="2000" required>
-   <button type="submit">Send</button>
-  </form>
- </main>
-</section>
 
-<script src="/socket.io/socket.io.js"></script>
+ <section class="chat-area">
+  <div id="emptyState" class="empty">
+   <div>
+    <div class="empty-icon">💬</div>
+    <h2>Your messages</h2>
+    <p>Choose a conversation or search for someone to chat with.</p>
+   </div>
+  </div>
+  <div id="chatPanel" class="hidden" style="display:flex;flex:1;min-height:0;flex-direction:column">
+   <header class="chat-header">
+    <button class="icon-btn mobile-back" id="backButton">←</button>
+    <div class="avatar" id="chatAvatar">?</div>
+    <div class="me-info">
+     <strong id="chatUsername">User</strong>
+     <div class="muted" id="chatStatus">Offline</div>
+    </div>
+   </header>
+   <div id="messages"></div>
+   <form class="composer" id="messageForm">
+    <input id="messageInput" maxlength="4000" autocomplete="off" placeholder="Write a message...">
+    <button type="submit">Send ➤</button>
+   </form>
+  </div>
+ </section>
+</main>
+
+<div id="notice" class="hidden"></div>
+
 <script>
 (() => {
- alert("ZapChat JavaScript is running!");
 "use strict";
 
 const $ = id => document.getElementById(id);
-let mode="login";
-let me=null;
-let active=null;
-let socket=null;
-let timer=null;
+const state = {
+ user:null,
+ socket:null,
+ conversations:[],
+ current:null,
+ searchResults:[],
+ noticeTimer:null
+};
 
-async function api(url,options={}) {
+function notice(message){
+ const el=$("notice");
+ el.textContent=message;
+ el.classList.remove("hidden");
+ clearTimeout(state.noticeTimer);
+ state.noticeTimer=setTimeout(()=>el.classList.add("hidden"),3000);
+}
+
+async function api(url,options={}){
  const response=await fetch(url,{
   ...options,
   credentials:"same-origin",
-  headers:{"Content-Type":"application/json",...(options.headers||{})}
+  headers:{
+   ...(options.body?{"Content-Type":"application/json"}:{}),
+   ...(options.headers||{})
+  }
  });
  let data={};
  try{data=await response.json()}catch{}
- if(!response.ok) throw Error(data.error||"Request failed");
+ if(!response.ok) throw new Error(data.error||"Something went wrong.");
  return data;
 }
 
-function setMode(value){
- mode=value;
- $("loginTab").classList.toggle("active",mode==="login");
- $("registerTab").classList.toggle("active",mode==="register");
- $("authButton").textContent=mode==="login"?"Log in":"Create account";
- $("authStatus").textContent="";
+function showLogin(){
+ $("loginForm").classList.remove("hidden");
+ $("registerForm").classList.add("hidden");
+ $("loginError").textContent="";
+ $("registerError").textContent="";
 }
 
-$("loginTab").addEventListener("click",()=>setMode("login"));
-$("registerTab").addEventListener("click",()=>setMode("register"));
+function showRegister(){
+ $("registerForm").classList.remove("hidden");
+ $("loginForm").classList.add("hidden");
+ $("loginError").textContent="";
+ $("registerError").textContent="";
+}
 
-function enterApp(user){
- me=user;
- $("auth").hidden=true;
- $("app").hidden=false;
- socket=io();
- socket.on("message",msg=>{
-  if(active && Number(msg.otherId)===Number(active.id)) addMessage(msg);
+$("showRegister").addEventListener("click",showRegister);
+$("showLogin").addEventListener("click",showLogin);
+
+async function authenticate(mode){
+ const register=mode==="register";
+ const username=$(register?"registerUsername":"loginUsername").value.trim().replace(/^@/,"");
+ const password=$(register?"registerPassword":"loginPassword").value;
+ const errorEl=$(register?"registerError":"loginError");
+ const button=$(register?"registerButton":"loginButton");
+
+ errorEl.textContent="";
+ if(!username||!password){
+  errorEl.textContent="Please enter your username and password.";
+  return;
+ }
+ button.disabled=true;
+ button.textContent=register?"Creating account...":"Signing in...";
+
+ try{
+  const data=await api("/api/"+mode,{
+   method:"POST",
+   body:JSON.stringify({username,password})
+  });
+  await enterApp(data.user);
+ }catch(error){
+  errorEl.textContent=error.message;
+ }finally{
+  button.disabled=false;
+  button.textContent=register?"Create account":"Sign in";
+ }
+}
+
+$("loginButton").addEventListener("click",()=>authenticate("login"));
+$("registerButton").addEventListener("click",()=>authenticate("register"));
+
+$("loginPassword").addEventListener("keydown",e=>{
+ if(e.key==="Enter") authenticate("login");
+});
+$("registerPassword").addEventListener("keydown",e=>{
+ if(e.key==="Enter") authenticate("register");
+});
+
+async function enterApp(user){
+ state.user=user;
+ $("authScreen").classList.add("hidden");
+ $("app").classList.remove("hidden");
+ $("myUsername").textContent=user.username;
+ $("myAvatar").textContent=user.username.charAt(0).toUpperCase();
+
+ connectSocket();
+ await loadConversations();
+}
+
+function connectSocket(){
+ if(state.socket) state.socket.disconnect();
+ state.socket=io();
+
+ state.socket.on("connect_error",()=>{
+  notice("Live connection unavailable. Refresh if messages stop updating.");
+ });
+
+ state.socket.on("new_message",message=>{
+  if(state.current && message.conversationId===state.current.id){
+   if(!$("messages").querySelector('[data-message-id="'+CSS.escape(message.id)+'"]')){
+    addMessage(message);
+   }
+  }
+  loadConversations();
+ });
+
+ state.socket.on("presence",presence=>{
+  updatePresence(presence);
  });
 }
 
-$("authForm").addEventListener("submit",async e=>{
- e.preventDefault();
- const button=$("authButton");
- button.disabled=true;
- $("authStatus").textContent="Please wait...";
+async function loadConversations(){
  try{
-  const result=await api(
-   mode==="login"?"/api/login":"/api/register",
-   {
-    method:"POST",
-    body:JSON.stringify({
-     username:$("username").value.trim(),
-     password:$("password").value
-    })
-   }
-  );
-  enterApp(result.user);
- }catch(err){
-  $("authStatus").textContent=err.message;
- }finally{
-  button.disabled=false;
+  const data=await api("/api/conversations");
+  state.conversations=data.conversations||[];
+  renderList(state.conversations);
+ }catch(error){
+  notice(error.message);
  }
+}
+
+function renderList(items){
+ $("listHeading").textContent=state.searchResults.length?"PEOPLE":"CHATS";
+ const list=$("chatList");
+ list.replaceChildren();
+
+ if(!items.length){
+  const empty=document.createElement("div");
+  empty.className="muted";
+  empty.style.padding="20px";
+  empty.textContent=state.searchResults.length?"No people found.":"No chats yet. Search for someone!";
+  list.append(empty);
+  return;
+ }
+
+ items.forEach(item=>{
+  const isSearch=!!item.searchResult;
+  const user=isSearch?item:item.otherUser;
+  const div=document.createElement("div");
+  div.className="chat-item"+(state.current?.id===item.id?" active":"");
+
+  const avatar=document.createElement("div");
+  avatar.className="avatar";
+  avatar.textContent=(user.username||"?").charAt(0).toUpperCase();
+
+  const info=document.createElement("div");
+  info.className="chat-info";
+  const name=document.createElement("strong");
+  name.textContent=user.username;
+
+  const preview=document.createElement("div");
+  preview.className="chat-preview";
+  if(isSearch){
+   preview.textContent=user.online?"● Online":"Start a conversation";
+  }else{
+   preview.textContent=item.lastMessage||"Start chatting";
+  }
+
+  info.append(name,preview);
+  div.append(avatar,info);
+
+  if(user.online){
+   const dot=document.createElement("span");
+   dot.className="dot";
+   div.append(dot);
+  }
+
+  div.addEventListener("click",()=>{
+   if(isSearch) startConversation(user);
+   else openConversation(item);
+  });
+  list.append(div);
+ });
+}
+
+let searchTimer=null;
+$("searchInput").addEventListener("input",()=>{
+ clearTimeout(searchTimer);
+ const q=$("searchInput").value.trim();
+ if(!q){
+  state.searchResults=[];
+  renderList(state.conversations);
+  return;
+ }
+ searchTimer=setTimeout(()=>searchUsers(q),300);
 });
 
-$("logout").addEventListener("click",async()=>{
- try{await api("/api/logout",{method:"POST"})}catch{}
- if(socket){socket.disconnect();socket=null}
- active=null;
- me=null;
- $("app").hidden=true;
- $("auth").hidden=false;
- $("authStatus").textContent="";
-});
+async function searchUsers(q){
+ try{
+  const data=await api("/api/users?q="+encodeURIComponent(q));
+  state.searchResults=data.users||[];
+  renderList(state.searchResults.map(u=>({...u,searchResult:true})));
+ }catch(error){
+  notice(error.message);
+ }
+}
 
-function addMessage(msg){
- const el=document.createElement("div");
- el.className="bubble"+(
-  Number(msg.senderId)===Number(me.id)?" mine":""
- );
- el.textContent=msg.body;
- $("messages").appendChild(el);
+async function startConversation(user){
+ try{
+  const data=await api("/api/conversations/"+encodeURIComponent(user.id),{
+   method:"POST"
+  });
+  const conversation=data.conversation;
+  await loadConversations();
+  await openConversation(conversation);
+  $("searchInput").value="";
+  state.searchResults=[];
+ }catch(error){
+  notice(error.message);
+ }
+}
+
+async function openConversation(conversation){
+ state.current=conversation;
+ const other=conversation.otherUser||{};
+ $("chatUsername").textContent=other.username||"Chat";
+ $("chatAvatar").textContent=(other.username||"?").charAt(0).toUpperCase();
+ $("chatStatus").textContent=other.online?"● Online":"Offline";
+ $("emptyState").classList.add("hidden");
+ $("chatPanel").classList.remove("hidden");
+ $("app").classList.add("chat-open");
+ $("messages").replaceChildren();
+
+ if(state.socket?.connected){
+  state.socket.emit("join_conversation",conversation.id);
+ }
+
+ try{
+  const data=await api("/api/conversations/"+encodeURIComponent(conversation.id)+"/messages");
+  if(state.current?.id!==conversation.id)return;
+  (data.messages||[]).forEach(addMessage);
+  scrollMessages();
+ }catch(error){
+  notice(error.message);
+ }
+ renderList(state.conversations);
+}
+
+function addMessage(message){
+ const container=$("messages");
+ const div=document.createElement("div");
+ div.className="message"+(message.senderId===state.user.id?" mine":"");
+ div.dataset.messageId=message.id;
+
+ const body=document.createElement("div");
+ body.textContent=message.body;
+
+ const time=document.createElement("div");
+ time.className="message-time";
+ const date=new Date(message.createdAt);
+ time.textContent=isNaN(date.getTime())?"":date.toLocaleTimeString([],{
+  hour:"2-digit",minute:"2-digit"
+ });
+
+ div.append(body,time);
+ container.append(div);
+ scrollMessages();
+}
+
+function scrollMessages(){
  $("messages").scrollTop=$("messages").scrollHeight;
 }
 
-async function openChat(user){
- active=user;
- $("chatHead").textContent="@"+user.username;
- $("empty").hidden=true;
- $("messages").hidden=false;
- $("composer").hidden=false;
- $("messages").replaceChildren();
-
- try{
-  const result=await api("/api/messages/"+user.id);
-  result.messages.forEach(addMessage);
- }catch(err){
-  $("messages").textContent=err.message;
- }
- $("message").focus();
-}
-
-function showUsers(users){
- const area=$("results");
- area.replaceChildren();
-
- users.forEach(user=>{
-  const button=document.createElement("button");
-  button.type="button";
-  button.className="person";
-  button.textContent="@"+user.username;
-  button.addEventListener("click",()=>openChat(user));
-  area.appendChild(button);
- });
-}
-
-$("search").addEventListener("input",()=>{
- clearTimeout(timer);
- timer=setTimeout(async()=>{
-  const q=$("search").value.trim();
-  if(!q){showUsers([]);return}
-  try{
-   const result=await api("/api/users?q="+encodeURIComponent(q));
-   showUsers(result.users);
-  }catch(err){
-   $("results").textContent=err.message;
-  }
- },250);
-});
-
-$("composer").addEventListener("submit",async e=>{
+$("messageForm").addEventListener("submit",e=>{
  e.preventDefault();
- if(!active)return;
- const input=$("message");
- const body=input.value.trim();
- if(!body)return;
-
- const button=$("composer").querySelector("button");
- button.disabled=true;
- try{
-  const result=await api("/api/messages/"+active.id,{
-   method:"POST",
-   body:JSON.stringify({body})
-  });
-  if(!socket)addMessage(result.message);
-  input.value="";
- }catch(err){
-  alert(err.message);
- }finally{
-  button.disabled=false;
-  input.focus();
+ const body=$("messageInput").value.trim();
+ if(!body||!state.current)return;
+ if(!state.socket?.connected){
+  notice("Connecting... please try again.");
+  return;
  }
+
+ const button=$("messageForm").querySelector("button");
+ button.disabled=true;
+
+ state.socket.emit("send_message",{
+  conversationId:state.current.id,
+  body
+ },result=>{
+  button.disabled=false;
+  if(!result?.ok){
+   notice(result?.error||"Message could not be sent.");
+   return;
+  }
+  $("messageInput").value="";
+  if(!$("messages").querySelector('[data-message-id="'+CSS.escape(result.message.id)+'"]')){
+   addMessage(result.message);
+  }
+  loadConversations();
+ });
 });
 
-async function restore(){
+function updatePresence(presence){
+ state.conversations.forEach(c=>{
+  if(c.otherUser.id===presence.userId){
+   c.otherUser.online=presence.online;
+  }
+ });
+ if(state.current?.otherUser?.id===presence.userId){
+  state.current.otherUser.online=presence.online;
+  $("chatStatus").textContent=presence.online?"● Online":"Offline";
+ }
+ if(!$("searchInput").value)renderList(state.conversations);
+}
+
+$("backButton").addEventListener("click",()=>{
+ $("app").classList.remove("chat-open");
+});
+
+$("logoutButton").addEventListener("click",async()=>{
+ try{await api("/api/logout",{method:"POST"})}catch{}
+ if(state.socket)state.socket.disconnect();
+ state.socket=null;
+ state.user=null;
+ state.current=null;
+ state.conversations=[];
+ $("app").classList.add("hidden");
+ $("app").classList.remove("chat-open");
+ $("authScreen").classList.remove("hidden");
+ $("loginUsername").value="";
+ $("loginPassword").value="";
+ showLogin();
+});
+
+async function boot(){
  try{
-  const result=await api("/api/me");
-  enterApp(result.user);
+  const data=await api("/api/me");
+  await enterApp(data.user);
  }catch{
-  $("auth").hidden=false;
-  $("app").hidden=true;
+  showLogin();
  }
 }
 
-restore();
+boot();
 })();
 </script>
 </body>
