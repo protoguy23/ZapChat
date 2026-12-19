@@ -8,7 +8,6 @@ const helmet = require("helmet");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const cookie = require("cookie");
-const crypto = require("crypto");
 const { rateLimit } = require("express-rate-limit");
 const { Server } = require("socket.io");
 const { createClient } = require("@libsql/client");
@@ -18,17 +17,6 @@ const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET;
 const isProduction = process.env.NODE_ENV === "production";
 
-if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
-  console.error("Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN environment variables.");
-  process.exit(1);
-}
-
-if (!JWT_SECRET || JWT_SECRET.length < 32) {
-  console.error("JWT_SECRET is missing or too short. Use a random secret of at least 32 characters.");
-  process.exit(1);
-}
-
-// Push notification configuration
 const pushEnabled = Boolean(
   process.env.VAPID_PUBLIC_KEY &&
   process.env.VAPID_PRIVATE_KEY &&
@@ -41,9 +29,18 @@ if (pushEnabled) {
     process.env.VAPID_PUBLIC_KEY,
     process.env.VAPID_PRIVATE_KEY
   );
-  console.log("Push notifications are configured.");
 } else {
-  console.log("Push notifications are disabled: VAPID environment variables are missing.");
+  console.log("Web push is disabled: VAPID environment variables are not configured.");
+}
+
+if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
+  console.error("Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN.");
+  process.exit(1);
+}
+
+if (!JWT_SECRET || JWT_SECRET.length < 32) {
+  console.error("JWT_SECRET must be at least 32 characters long.");
+  process.exit(1);
 }
 
 const db = createClient({
@@ -149,50 +146,6 @@ async function isConversationMember(conversationId, userId) {
   return result.rows.length > 0;
 }
 
-// Send a generic push notification to a user's registered devices.
-async function sendPushToUser(userId) {
-  if (!pushEnabled) return;
-
-  try {
-    const result = await db.execute({
-      sql: `SELECT endpoint, subscription_json
-            FROM push_subscriptions
-            WHERE user_id = ?`,
-      args: [userId]
-    });
-
-    const payload = JSON.stringify({
-      title: "ZapChat",
-      body: "You received a new message.",
-      url: "/"
-    });
-
-    await Promise.allSettled(
-      result.rows.map(async row => {
-        try {
-          const subscription = JSON.parse(row.subscription_json);
-
-          await webpush.sendNotification(
-            subscription,
-            payload
-          );
-        } catch (error) {
-          if (error.statusCode === 404 || error.statusCode === 410) {
-            await db.execute({
-              sql: "DELETE FROM push_subscriptions WHERE endpoint = ?",
-              args: [row.endpoint]
-            });
-          } else {
-            console.error("Push notification error:", error.message);
-          }
-        }
-      })
-    );
-  } catch (error) {
-    console.error("Could not send push notifications:", error);
-  }
-}
-
 async function initializeDatabase() {
   await db.batch([
     `CREATE TABLE IF NOT EXISTS users (
@@ -239,133 +192,50 @@ async function initializeDatabase() {
   console.log("Turso database is ready.");
 }
 
-app.get("/api/health", (_req, res) => {
-  res.json({
-    ok: true,
-    app: "ZapChat",
-    pushEnabled
-  });
-});
+async function sendPushToUser(userId) {
+  if (!pushEnabled) return;
 
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 30,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: {
-    error: "Too many attempts. Please try again later."
-  }
-});
-
-// REGISTER
-app.post("/api/register", authLimiter, async (req, res) => {
   try {
-    const username = cleanUsername(req.body.username);
-    const password = String(req.body.password || "");
-
-    if (!validUsername(username)) {
-      return res.status(400).json({
-        error: "Username must be 3–20 characters using letters, numbers or underscores."
-      });
-    }
-
-    if (password.length < 8 || password.length > 72) {
-      return res.status(400).json({
-        error: "Password must be between 8 and 72 characters."
-      });
-    }
-
-    const existing = await db.execute({
-      sql: "SELECT id FROM users WHERE username = ? COLLATE NOCASE",
-      args: [username]
-    });
-
-    if (existing.rows.length) {
-      return res.status(409).json({
-        error: "That username is already taken."
-      });
-    }
-
-    const id = crypto.randomUUID();
-    const passwordHash = await bcrypt.hash(password, 12);
-
-    await db.execute({
-      sql: "INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)",
-      args: [id, username, passwordHash]
-    });
-
-    const user = { id, username };
-
-    setAuthCookie(res, user);
-    res.status(201).json({ user });
-  } catch (error) {
-    if (String(error.message).toLowerCase().includes("unique")) {
-      return res.status(409).json({
-        error: "That username is already taken."
-      });
-    }
-
-    console.error("Registration error:", error);
-
-    res.status(500).json({
-      error: "Could not create your account."
-    });
-  }
-});
-
-// LOGIN
-app.post("/api/login", authLimiter, async (req, res) => {
-  try {
-    const username = cleanUsername(req.body.username);
-    const password = String(req.body.password || "");
-
     const result = await db.execute({
-      sql: `SELECT id, username, password_hash
-            FROM users
-            WHERE username = ? COLLATE NOCASE`,
-      args: [username]
+      sql: `SELECT endpoint, subscription_json
+            FROM push_subscriptions WHERE user_id = ?`,
+      args: [userId]
     });
 
-    const row = result.rows[0];
+    const payload = JSON.stringify({
+      title: "ZapChat",
+      body: "You received a new message.",
+      url: "/"
+    });
 
-    if (!row || !(await bcrypt.compare(password, row.password_hash))) {
-      return res.status(401).json({
-        error: "Incorrect username or password."
-      });
-    }
-
-    const user = {
-      id: row.id,
-      username: row.username
-    };
-
-    setAuthCookie(res, user);
-    res.json({ user });
+    await Promise.all(result.rows.map(async row => {
+      try {
+        await webpush.sendNotification(
+          JSON.parse(row.subscription_json),
+          payload
+        );
+      } catch (error) {
+        if (error.statusCode === 404 || error.statusCode === 410) {
+          await db.execute({
+            sql: "DELETE FROM push_subscriptions WHERE endpoint = ?",
+            args: [row.endpoint]
+          });
+        } else {
+          console.error("Push delivery error:", error.message || error);
+        }
+      }
+    }));
   } catch (error) {
-    console.error("Login error:", error);
-
-    res.status(500).json({
-      error: "Could not sign in."
-    });
+    console.error("Push lookup error:", error.message || error);
   }
-});
+}
 
-// LOGOUT
-app.post("/api/logout", (_req, res) => {
-  clearAuthCookie(res);
-  res.json({ ok: true });
-});
+// PUSH NOTIFICATIONS
 
-// CURRENT USER
-app.get("/api/me", requireAuth, (req, res) => {
-  res.json({ user: req.user });
-});
-
-// PUSH NOTIFICATION PUBLIC KEY
 app.get("/api/push/key", requireAuth, (_req, res) => {
   if (!pushEnabled) {
     return res.status(503).json({
-      error: "Push notifications are not configured on the server."
+      error: "Push notifications are not configured on this server."
     });
   }
 
@@ -374,16 +244,15 @@ app.get("/api/push/key", requireAuth, (_req, res) => {
   });
 });
 
-// SAVE PUSH SUBSCRIPTION
 app.post("/api/push/subscribe", requireAuth, async (req, res) => {
   if (!pushEnabled) {
     return res.status(503).json({
-      error: "Push notifications are not configured."
+      error: "Push notifications are not configured on this server."
     });
   }
 
   try {
-    const subscription = req.body.subscription;
+    const subscription = req.body?.subscription;
 
     if (
       !subscription ||
@@ -413,7 +282,7 @@ app.post("/api/push/subscribe", requireAuth, async (req, res) => {
 
     res.json({ ok: true });
   } catch (error) {
-    console.error("Subscribe error:", error);
+    console.error("Push subscription error:", error);
 
     res.status(500).json({
       error: "Could not enable notifications."
@@ -421,10 +290,9 @@ app.post("/api/push/subscribe", requireAuth, async (req, res) => {
   }
 });
 
-// REMOVE PUSH SUBSCRIPTION
 app.post("/api/push/unsubscribe", requireAuth, async (req, res) => {
   try {
-    const endpoint = String(req.body.endpoint || "");
+    const endpoint = String(req.body?.endpoint || "");
 
     if (!endpoint) {
       return res.status(400).json({
@@ -440,7 +308,7 @@ app.post("/api/push/unsubscribe", requireAuth, async (req, res) => {
 
     res.json({ ok: true });
   } catch (error) {
-    console.error("Unsubscribe error:", error);
+    console.error("Push unsubscribe error:", error);
 
     res.status(500).json({
       error: "Could not disable notifications."
@@ -448,7 +316,128 @@ app.post("/api/push/unsubscribe", requireAuth, async (req, res) => {
   }
 });
 
-// SEARCH USERS
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok: true,
+    app: "ZapChat",
+    pushEnabled
+  });
+});
+
+// AUTHENTICATION
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: {
+    error: "Too many attempts. Please try again later."
+  }
+});
+
+app.post("/api/register", authLimiter, async (req, res) => {
+  try {
+    const username = cleanUsername(req.body.username);
+    const password = String(req.body.password || "");
+
+    if (!validUsername(username)) {
+      return res.status(400).json({
+        error: "Username must be 3–20 characters using letters, numbers or underscores."
+      });
+    }
+
+    if (password.length < 8 || password.length > 72) {
+      return res.status(400).json({
+        error: "Password must be between 8 and 72 characters."
+      });
+    }
+
+    const existing = await db.execute({
+      sql: "SELECT id FROM users WHERE username = ? COLLATE NOCASE",
+      args: [username]
+    });
+
+    if (existing.rows.length) {
+      return res.status(409).json({
+        error: "That username is already taken."
+      });
+    }
+
+    const id = require("crypto").randomUUID();
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    await db.execute({
+      sql: `INSERT INTO users (id, username, password_hash)
+            VALUES (?, ?, ?)`,
+      args: [id, username, passwordHash]
+    });
+
+    const user = { id, username };
+
+    setAuthCookie(res, user);
+    res.status(201).json({ user });
+  } catch (error) {
+    if (String(error.message).toLowerCase().includes("unique")) {
+      return res.status(409).json({
+        error: "That username is already taken."
+      });
+    }
+
+    console.error("Registration error:", error);
+
+    res.status(500).json({
+      error: "Could not create your account."
+    });
+  }
+});
+
+app.post("/api/login", authLimiter, async (req, res) => {
+  try {
+    const username = cleanUsername(req.body.username);
+    const password = String(req.body.password || "");
+
+    const result = await db.execute({
+      sql: `SELECT id, username, password_hash
+            FROM users WHERE username = ? COLLATE NOCASE`,
+      args: [username]
+    });
+
+    const row = result.rows[0];
+
+    if (!row || !(await bcrypt.compare(password, row.password_hash))) {
+      return res.status(401).json({
+        error: "Incorrect username or password."
+      });
+    }
+
+    const user = {
+      id: row.id,
+      username: row.username
+    };
+
+    setAuthCookie(res, user);
+    res.json({ user });
+  } catch (error) {
+    console.error("Login error:", error);
+
+    res.status(500).json({
+      error: "Could not sign in."
+    });
+  }
+});
+
+app.post("/api/logout", (_req, res) => {
+  clearAuthCookie(res);
+  res.json({ ok: true });
+});
+
+app.get("/api/me", requireAuth, (req, res) => {
+  res.json({ user: req.user });
+});
+
+// USER SEARCH
+
 app.get("/api/users", requireAuth, async (req, res) => {
   try {
     const q = String(req.query.q || "")
@@ -462,7 +451,8 @@ app.get("/api/users", requireAuth, async (req, res) => {
 
     const result = await db.execute({
       sql: `SELECT id, username FROM users
-            WHERE username LIKE ? COLLATE NOCASE AND id <> ?
+            WHERE username LIKE ? COLLATE NOCASE
+            AND id <> ?
             ORDER BY username LIMIT 20`,
       args: [`%${q}%`, req.user.id]
     });
@@ -483,15 +473,19 @@ app.get("/api/users", requireAuth, async (req, res) => {
   }
 });
 
-// GET CONVERSATIONS
+// CONVERSATIONS
+
 app.get("/api/conversations", requireAuth, async (req, res) => {
   try {
     const result = await db.execute({
       sql: `SELECT c.id, c.user1_id, c.user2_id, c.created_at,
-                   CASE WHEN c.user1_id = ? THEN c.user2_id ELSE c.user1_id END AS other_id,
+                   CASE WHEN c.user1_id = ?
+                   THEN c.user2_id ELSE c.user1_id END AS other_id,
                    u.username AS other_username
             FROM conversations c
-            JOIN users u ON u.id = CASE WHEN c.user1_id = ? THEN c.user2_id ELSE c.user1_id END
+            JOIN users u ON u.id =
+              CASE WHEN c.user1_id = ?
+              THEN c.user2_id ELSE c.user1_id END
             WHERE c.user1_id = ? OR c.user2_id = ?
             ORDER BY c.created_at DESC`,
       args: [
@@ -509,8 +503,7 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
         sql: `SELECT body, sender_id, created_at
               FROM messages
               WHERE conversation_id = ?
-              ORDER BY created_at DESC, rowid DESC
-              LIMIT 1`,
+              ORDER BY created_at DESC, rowid DESC LIMIT 1`,
         args: [row.id]
       });
 
@@ -541,7 +534,6 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
   }
 });
 
-// CREATE OR OPEN CONVERSATION
 app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
   try {
     const otherId = String(req.params.userId);
@@ -576,7 +568,7 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
     if (found.rows.length) {
       id = found.rows[0].id;
     } else {
-      id = crypto.randomUUID();
+      id = require("crypto").randomUUID();
 
       await db.execute({
         sql: `INSERT OR IGNORE INTO conversations
@@ -613,6 +605,7 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
 });
 
 // MESSAGE HISTORY
+
 app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
   try {
     if (!(await isConversationMember(req.params.id, req.user.id))) {
@@ -625,8 +618,7 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
       sql: `SELECT id, sender_id, body, created_at
             FROM messages
             WHERE conversation_id = ?
-            ORDER BY created_at DESC, rowid DESC
-            LIMIT 100`,
+            ORDER BY created_at DESC, rowid DESC LIMIT 100`,
       args: [req.params.id]
     });
 
@@ -648,6 +640,7 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
 });
 
 // SOCKET.IO AUTHENTICATION
+
 io.use((socket, next) => {
   try {
     const cookies = cookie.parse(
@@ -673,7 +666,8 @@ io.use((socket, next) => {
   }
 });
 
-// SOCKET.IO EVENTS
+// REAL-TIME CHAT
+
 io.on("connection", socket => {
   const userId = socket.user.id;
 
@@ -729,7 +723,7 @@ io.on("connection", socket => {
         });
       }
 
-      const id = crypto.randomUUID();
+      const id = require("crypto").randomUUID();
       const createdAt = new Date().toISOString();
 
       await db.execute({
@@ -759,30 +753,20 @@ io.on("connection", socket => {
         message
       );
 
-      // Find the other participant and notify them.
-      try {
-        const participants = await db.execute({
-          sql: `SELECT user1_id, user2_id
-                FROM conversations
-                WHERE id = ?`,
-          args: [conversationId]
-        });
+      const participants = await db.execute({
+        sql: `SELECT user1_id, user2_id
+              FROM conversations WHERE id = ?`,
+        args: [conversationId]
+      });
 
-        const conversation = participants.rows[0];
+      const participant = participants.rows[0];
 
-        if (conversation) {
-          const recipientId =
-            conversation.user1_id === userId
-              ? conversation.user2_id
-              : conversation.user1_id;
+      if (participant) {
+        const recipientId = participant.user1_id === userId
+          ? participant.user2_id
+          : participant.user1_id;
 
-          // Do not delay message delivery while push is sent.
-          sendPushToUser(recipientId).catch(error => {
-            console.error("Push delivery failed:", error);
-          });
-        }
-      } catch (error) {
-        console.error("Could not find message recipient:", error);
+        void sendPushToUser(recipientId);
       }
 
       ack({
@@ -818,7 +802,8 @@ io.on("connection", socket => {
   });
 });
 
-// FRONTEND FALLBACK
+// SERVE THE APP
+
 app.get("*", (req, res, next) => {
   if (req.path.startsWith("/api/")) {
     return next();
@@ -829,7 +814,6 @@ app.get("*", (req, res, next) => {
   );
 });
 
-// ERROR HANDLER
 app.use((err, _req, res, _next) => {
   console.error(err);
 
@@ -839,6 +823,7 @@ app.use((err, _req, res, _next) => {
 });
 
 // START SERVER
+
 initializeDatabase()
   .then(() => {
     server.listen(PORT, "0.0.0.0", () => {
