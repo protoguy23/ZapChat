@@ -1,4 +1,3 @@
-
 "use strict";
 
 /* =========================================
@@ -1314,8 +1313,66 @@ async function openConversation(id) {
 }
 
 /* =========================================
-   MESSAGES
+   MESSAGES — CLICKABLE LINKS
 ========================================= */
+
+function appendMessageText(container, text) {
+  const value = String(text ?? "");
+
+  const urlPattern =
+    /((?:https?:\/\/|www\.)[^\s<>]+|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|app|dev|co|br|uk|me|info|biz|xyz)(?:\/[^\s<>]*)?)/gi;
+
+  let lastIndex = 0;
+  let match;
+
+  while ((match = urlPattern.exec(value)) !== null) {
+    const rawUrl = match[0];
+
+    const trailingPunctuation =
+      rawUrl.match(/[.,!?;:]+$/)?.[0] || "";
+
+    const linkText = trailingPunctuation
+      ? rawUrl.slice(0, -trailingPunctuation.length)
+      : rawUrl;
+
+    if (!linkText) continue;
+
+    container.append(
+      document.createTextNode(
+        value.slice(lastIndex, match.index)
+      )
+    );
+
+    const link = document.createElement("a");
+
+    link.textContent = linkText;
+
+    link.href = /^https?:\/\//i.test(linkText)
+      ? linkText
+      : "https://" + linkText;
+
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+
+    link.style.color = "#58e6b5";
+    link.style.textDecoration = "underline";
+    link.style.textUnderlineOffset = "2px";
+
+    container.append(link);
+
+    if (trailingPunctuation) {
+      container.append(
+        document.createTextNode(trailingPunctuation)
+      );
+    }
+
+    lastIndex = match.index + rawUrl.length;
+  }
+
+  container.append(
+    document.createTextNode(value.slice(lastIndex))
+  );
+}
 
 function appendMessage(message) {
   const box = $("messages");
@@ -1328,7 +1385,8 @@ function appendMessage(message) {
     (message.senderId === currentUser.id ? "sent" : "received");
 
   element.dataset.messageId = message.id;
-  element.textContent = message.body;
+
+  appendMessageText(element, message.body);
 
   const time = document.createElement("span");
   time.className = "msg-time";
