@@ -29,22 +29,6 @@ const pushEnabled = Boolean(
   process.env.VAPID_SUBJECT
 );
 
-if (pushEnabled) {
-  console.log("VAPID public key length:", process.env.VAPID_PUBLIC_KEY.length);
-  console.log("VAPID private key length:", process.env.VAPID_PRIVATE_KEY.length);
-
-  webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT,
-    process.env.VAPID_PUBLIC_KEY.trim(),
-    process.env.VAPID_PRIVATE_KEY.trim()
-  );
-
-  console.log("Web Push is configured.");
-}
-  console.log("Web Push is configured.");
-} else {
-  console.log("Web Push is disabled: VAPID keys missing")
-
 if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
   console.error("Missing Turso environment variables.");
   process.exit(1);
@@ -53,6 +37,30 @@ if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
 if (!JWT_SECRET || JWT_SECRET.length < 32) {
   console.error("JWT_SECRET must be at least 32 characters.");
   process.exit(1);
+}
+
+if (pushEnabled) {
+  try {
+    const publicKey = process.env.VAPID_PUBLIC_KEY.trim();
+    const privateKey = process.env.VAPID_PRIVATE_KEY.trim();
+    const subject = process.env.VAPID_SUBJECT.trim();
+
+    console.log("VAPID public key length:", publicKey.length);
+    console.log("VAPID private key length:", privateKey.length);
+
+    webpush.setVapidDetails(
+      subject,
+      publicKey,
+      privateKey
+    );
+
+    console.log("Web Push is configured.");
+  } catch (error) {
+    console.error("VAPID configuration error:", error.message);
+    process.exit(1);
+  }
+} else {
+  console.log("Web Push is disabled: VAPID keys missing.");
 }
 
 /* =========================================
@@ -111,14 +119,21 @@ const authCookieOptions = {
 
 function makeToken(user) {
   return jwt.sign(
-    { sub: user.id, username: user.username },
+    {
+      sub: user.id,
+      username: user.username
+    },
     JWT_SECRET,
     { expiresIn: "7d" }
   );
 }
 
 function setAuthCookie(res, user) {
-  res.cookie("zapchat_token", makeToken(user), authCookieOptions);
+  res.cookie(
+    "zapchat_token",
+    makeToken(user),
+    authCookieOptions
+  );
 }
 
 function clearAuthCookie(res) {
@@ -131,18 +146,27 @@ function clearAuthCookie(res) {
 }
 
 function getTokenFromRequest(req) {
-  return cookie.parse(req.headers.cookie || "").zapchat_token;
+  const raw = req.headers.cookie || "";
+  return cookie.parse(raw).zapchat_token;
 }
 
 function requireAuth(req, res, next) {
   try {
     const token = getTokenFromRequest(req);
+
     if (!token) {
-      return res.status(401).json({ error: "Please sign in." });
+      return res.status(401).json({
+        error: "Please sign in."
+      });
     }
 
     const payload = jwt.verify(token, JWT_SECRET);
-    req.user = { id: payload.sub, username: payload.username };
+
+    req.user = {
+      id: payload.sub,
+      username: payload.username
+    };
+
     next();
   } catch {
     return res.status(401).json({
@@ -171,6 +195,7 @@ async function initializeDatabase() {
       password_hash TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
+
     `CREATE TABLE IF NOT EXISTS conversations (
       id TEXT PRIMARY KEY,
       user1_id TEXT NOT NULL REFERENCES users(id),
@@ -179,6 +204,7 @@ async function initializeDatabase() {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       CHECK (user1_id <> user2_id)
     )`,
+
     `CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,
       conversation_id TEXT NOT NULL REFERENCES conversations(id),
@@ -186,16 +212,20 @@ async function initializeDatabase() {
       body TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
+
     `CREATE INDEX IF NOT EXISTS idx_messages_conversation
       ON messages(conversation_id, created_at)`,
+
     `CREATE INDEX IF NOT EXISTS idx_conversations_users
       ON conversations(user1_id, user2_id)`,
+
     `CREATE TABLE IF NOT EXISTS push_subscriptions (
       endpoint TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       subscription_json TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`,
+
     `CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user
       ON push_subscriptions(user_id)`
   ], "write");
@@ -220,7 +250,8 @@ async function isConversationMember(conversationId, userId) {
 async function getConversationParticipants(conversationId) {
   const result = await db.execute({
     sql: `SELECT user1_id, user2_id
-          FROM conversations WHERE id = ?`,
+          FROM conversations
+          WHERE id = ?`,
     args: [conversationId]
   });
 
@@ -233,10 +264,14 @@ async function getConversationParticipants(conversationId) {
 
 function getCallForUser(userId) {
   for (const call of activeCalls.values()) {
-    if (call.callerId === userId || call.recipientId === userId) {
+    if (
+      call.callerId === userId ||
+      call.recipientId === userId
+    ) {
       return call;
     }
   }
+
   return null;
 }
 
@@ -248,38 +283,43 @@ function getOtherCallParticipant(call, userId) {
 
 function finishCall(callId, reason = "ended") {
   const call = activeCalls.get(callId);
+
   if (!call) return false;
 
   activeCalls.delete(callId);
 
-  const eventData = { callId, reason };
+  const eventData = {
+    callId,
+    reason
+  };
 
   io.to(`user:${call.callerId}`).emit("call:ended", eventData);
   io.to(`user:${call.recipientId}`).emit("call:ended", eventData);
 
-  console.log("VOICE CALL ENDED:", {
-    callId,
-    reason,
-    caller: call.callerId,
-    recipient: call.recipientId
-  });
+  console.log("Voice call finished:", callId, reason);
 
   return true;
 }
 
 /* =========================================
-   WEB PUSH
+   WEB PUSH DELIVERY
 ========================================= */
 
 async function sendPushToUser(userId) {
-  if (!pushEnabled) return 0;
+  if (!pushEnabled) {
+    console.log("Push disabled: VAPID keys missing.");
+    return 0;
+  }
 
   try {
     const result = await db.execute({
       sql: `SELECT endpoint, subscription_json
-            FROM push_subscriptions WHERE user_id = ?`,
+            FROM push_subscriptions
+            WHERE user_id = ?`,
       args: [userId]
     });
+
+    console.log("Push subscriptions found:", result.rows.length);
 
     let sent = 0;
 
@@ -293,15 +333,23 @@ async function sendPushToUser(userId) {
             url: "/"
           })
         );
+
         sent++;
+        console.log("Push notification sent successfully.");
       } catch (error) {
-        console.error("Push delivery error:", error.message);
+        console.error("Push delivery error:", {
+          message: error.message,
+          statusCode: error.statusCode
+        });
 
         if (error.statusCode === 404 || error.statusCode === 410) {
           await db.execute({
-            sql: "DELETE FROM push_subscriptions WHERE endpoint = ?",
+            sql: `DELETE FROM push_subscriptions
+                  WHERE endpoint = ?`,
             args: [row.endpoint]
           });
+
+          console.log("Expired push subscription removed.");
         }
       }
     }
@@ -324,7 +372,9 @@ app.get("/api/push/key", requireAuth, (_req, res) => {
     });
   }
 
-  res.json({ publicKey: process.env.VAPID_PUBLIC_KEY });
+  res.json({
+    publicKey: process.env.VAPID_PUBLIC_KEY.trim()
+  });
 });
 
 app.post("/api/push/subscribe", requireAuth, async (req, res) => {
@@ -344,7 +394,9 @@ app.post("/api/push/subscribe", requireAuth, async (req, res) => {
       typeof subscription.keys.p256dh !== "string" ||
       typeof subscription.keys.auth !== "string"
     ) {
-      return res.status(400).json({ error: "Invalid push subscription." });
+      return res.status(400).json({
+        error: "Invalid push subscription."
+      });
     }
 
     await db.execute({
@@ -362,17 +414,23 @@ app.post("/api/push/subscribe", requireAuth, async (req, res) => {
     });
 
     console.log("Push subscription saved for:", req.user.username);
+
     res.json({ ok: true });
   } catch (error) {
     console.error("Push subscription error:", error);
-    res.status(500).json({ error: "Could not enable notifications." });
+
+    res.status(500).json({
+      error: "Could not enable notifications."
+    });
   }
 });
 
 app.get("/api/push/status", requireAuth, async (req, res) => {
   try {
     const result = await db.execute({
-      sql: `SELECT COUNT(*) AS total FROM push_subscriptions WHERE user_id = ?`,
+      sql: `SELECT COUNT(*) AS total
+            FROM push_subscriptions
+            WHERE user_id = ?`,
       args: [req.user.id]
     });
 
@@ -382,20 +440,39 @@ app.get("/api/push/status", requireAuth, async (req, res) => {
     });
   } catch (error) {
     console.error("Push status error:", error);
-    res.status(500).json({ error: "Could not check push status." });
+
+    res.status(500).json({
+      error: "Could not check push status."
+    });
   }
 });
 
 app.post("/api/push/test", requireAuth, async (req, res) => {
-  const sent = await sendPushToUser(req.user.id);
-  res.json({ ok: true, sent, message: "Push test completed." });
+  try {
+    const sent = await sendPushToUser(req.user.id);
+
+    res.json({
+      ok: true,
+      sent,
+      message: "Push test completed."
+    });
+  } catch (error) {
+    console.error("Push test error:", error);
+
+    res.status(500).json({
+      error: "Push test failed."
+    });
+  }
 });
 
 app.post("/api/push/unsubscribe", requireAuth, async (req, res) => {
   try {
     const endpoint = String(req.body?.endpoint || "");
+
     if (!endpoint) {
-      return res.status(400).json({ error: "Missing subscription endpoint." });
+      return res.status(400).json({
+        error: "Missing subscription endpoint."
+      });
     }
 
     await db.execute({
@@ -407,7 +484,10 @@ app.post("/api/push/unsubscribe", requireAuth, async (req, res) => {
     res.json({ ok: true });
   } catch (error) {
     console.error("Push unsubscribe error:", error);
-    res.status(500).json({ error: "Could not disable notifications." });
+
+    res.status(500).json({
+      error: "Could not disable notifications."
+    });
   }
 });
 
@@ -420,14 +500,12 @@ app.get("/api/health", (_req, res) => {
     ok: true,
     app: "ZapChat",
     pushEnabled,
-    voiceCallsEnabled: true,
-    onlineUsers: onlineUsers.size,
-    activeCalls: activeCalls.size
+    voiceCallsEnabled: true
   });
 });
 
 /* =========================================
-   AUTHENTICATION
+   AUTHENTICATION ROUTES
 ========================================= */
 
 const authLimiter = rateLimit({
@@ -435,7 +513,9 @@ const authLimiter = rateLimit({
   limit: 30,
   standardHeaders: "draft-7",
   legacyHeaders: false,
-  message: { error: "Too many attempts. Please try again later." }
+  message: {
+    error: "Too many attempts. Please try again later."
+  }
 });
 
 app.post("/api/register", authLimiter, async (req, res) => {
@@ -461,23 +541,37 @@ app.post("/api/register", authLimiter, async (req, res) => {
     });
 
     if (existing.rows.length) {
-      return res.status(409).json({ error: "That username is already taken." });
+      return res.status(409).json({
+        error: "That username is already taken."
+      });
     }
 
     const id = crypto.randomUUID();
     const passwordHash = await bcrypt.hash(password, 12);
 
     await db.execute({
-      sql: "INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)",
+      sql: `INSERT INTO users (id, username, password_hash)
+            VALUES (?, ?, ?)`,
       args: [id, username, passwordHash]
     });
 
     const user = { id, username };
+
     setAuthCookie(res, user);
+
     res.status(201).json({ user });
   } catch (error) {
+    if (String(error.message).toLowerCase().includes("unique")) {
+      return res.status(409).json({
+        error: "That username is already taken."
+      });
+    }
+
     console.error("Registration error:", error);
-    res.status(500).json({ error: "Could not create your account." });
+
+    res.status(500).json({
+      error: "Could not create your account."
+    });
   }
 });
 
@@ -488,22 +582,33 @@ app.post("/api/login", authLimiter, async (req, res) => {
 
     const result = await db.execute({
       sql: `SELECT id, username, password_hash
-            FROM users WHERE username = ? COLLATE NOCASE`,
+            FROM users
+            WHERE username = ? COLLATE NOCASE`,
       args: [username]
     });
 
     const row = result.rows[0];
 
     if (!row || !(await bcrypt.compare(password, row.password_hash))) {
-      return res.status(401).json({ error: "Incorrect username or password." });
+      return res.status(401).json({
+        error: "Incorrect username or password."
+      });
     }
 
-    const user = { id: row.id, username: row.username };
+    const user = {
+      id: row.id,
+      username: row.username
+    };
+
     setAuthCookie(res, user);
+
     res.json({ user });
   } catch (error) {
     console.error("Login error:", error);
-    res.status(500).json({ error: "Could not sign in." });
+
+    res.status(500).json({
+      error: "Could not sign in."
+    });
   }
 });
 
@@ -522,13 +627,22 @@ app.get("/api/me", requireAuth, (req, res) => {
 
 app.get("/api/users", requireAuth, async (req, res) => {
   try {
-    const q = String(req.query.q || "").trim().replace(/^@/, "").slice(0, 20);
-    if (q.length < 2) return res.json({ users: [] });
+    const q = String(req.query.q || "")
+      .trim()
+      .replace(/^@/, "")
+      .slice(0, 20);
+
+    if (q.length < 2) {
+      return res.json({ users: [] });
+    }
 
     const result = await db.execute({
-      sql: `SELECT id, username FROM users
+      sql: `SELECT id, username
+            FROM users
             WHERE username LIKE ? COLLATE NOCASE
-            AND id <> ? ORDER BY username LIMIT 20`,
+            AND id <> ?
+            ORDER BY username
+            LIMIT 20`,
       args: [`%${q}%`, req.user.id]
     });
 
@@ -541,7 +655,10 @@ app.get("/api/users", requireAuth, async (req, res) => {
     });
   } catch (error) {
     console.error("User search error:", error);
-    res.status(500).json({ error: "Could not search users." });
+
+    res.status(500).json({
+      error: "Could not search users."
+    });
   }
 });
 
@@ -553,14 +670,21 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
   try {
     const result = await db.execute({
       sql: `SELECT c.id, c.user1_id, c.user2_id, c.created_at,
-                   CASE WHEN c.user1_id = ? THEN c.user2_id ELSE c.user1_id END AS other_id,
+                   CASE WHEN c.user1_id = ?
+                   THEN c.user2_id ELSE c.user1_id END AS other_id,
                    u.username AS other_username
             FROM conversations c
             JOIN users u ON u.id =
-              CASE WHEN c.user1_id = ? THEN c.user2_id ELSE c.user1_id END
+              CASE WHEN c.user1_id = ?
+              THEN c.user2_id ELSE c.user1_id END
             WHERE c.user1_id = ? OR c.user2_id = ?
             ORDER BY c.created_at DESC`,
-      args: [req.user.id, req.user.id, req.user.id, req.user.id]
+      args: [
+        req.user.id,
+        req.user.id,
+        req.user.id,
+        req.user.id
+      ]
     });
 
     const conversations = [];
@@ -568,8 +692,10 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
     for (const row of result.rows) {
       const latest = await db.execute({
         sql: `SELECT body, sender_id, created_at
-              FROM messages WHERE conversation_id = ?
-              ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+              FROM messages
+              WHERE conversation_id = ?
+              ORDER BY created_at DESC, rowid DESC
+              LIMIT 1`,
         args: [row.id]
       });
 
@@ -584,14 +710,19 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
         },
         lastMessage: last ? last.body : "",
         lastMessageAt: last ? last.created_at : row.created_at,
-        lastMessageMine: last ? last.sender_id === req.user.id : false
+        lastMessageMine: last
+          ? last.sender_id === req.user.id
+          : false
       });
     }
 
     res.json({ conversations });
   } catch (error) {
     console.error("Conversation list error:", error);
-    res.status(500).json({ error: "Could not load conversations." });
+
+    res.status(500).json({
+      error: "Could not load conversations."
+    });
   }
 });
 
@@ -600,7 +731,9 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
     const otherId = String(req.params.userId);
 
     if (otherId === req.user.id) {
-      return res.status(400).json({ error: "You cannot start a chat with yourself." });
+      return res.status(400).json({
+        error: "You cannot start a chat with yourself."
+      });
     }
 
     const other = await db.execute({
@@ -609,7 +742,9 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
     });
 
     if (!other.rows.length) {
-      return res.status(404).json({ error: "User not found." });
+      return res.status(404).json({
+        error: "User not found."
+      });
     }
 
     const [a, b] = [req.user.id, otherId].sort();
@@ -629,7 +764,8 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
 
       await db.execute({
         sql: `INSERT OR IGNORE INTO conversations
-              (id, user1_id, user2_id, pair_key) VALUES (?, ?, ?, ?)`,
+              (id, user1_id, user2_id, pair_key)
+              VALUES (?, ?, ?, ?)`,
         args: [id, a, b, pairKey]
       });
 
@@ -653,7 +789,10 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
     });
   } catch (error) {
     console.error("Create conversation error:", error);
-    res.status(500).json({ error: "Could not open that conversation." });
+
+    res.status(500).json({
+      error: "Could not open that conversation."
+    });
   }
 });
 
@@ -664,27 +803,34 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
 app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
   try {
     if (!(await isConversationMember(req.params.id, req.user.id))) {
-      return res.status(404).json({ error: "Conversation not found." });
+      return res.status(404).json({
+        error: "Conversation not found."
+      });
     }
 
     const result = await db.execute({
       sql: `SELECT id, sender_id, body, created_at
-            FROM messages WHERE conversation_id = ?
-            ORDER BY created_at DESC, rowid DESC LIMIT 100`,
+            FROM messages
+            WHERE conversation_id = ?
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT 100`,
       args: [req.params.id]
     });
 
-    res.json({
-      messages: result.rows.reverse().map(row => ({
-        id: row.id,
-        senderId: row.sender_id,
-        body: row.body,
-        createdAt: row.created_at
-      }))
-    });
+    const messages = result.rows.reverse().map(row => ({
+      id: row.id,
+      senderId: row.sender_id,
+      body: row.body,
+      createdAt: row.created_at
+    }));
+
+    res.json({ messages });
   } catch (error) {
     console.error("Message history error:", error);
-    res.status(500).json({ error: "Could not load messages." });
+
+    res.status(500).json({
+      error: "Could not load messages."
+    });
   }
 });
 
@@ -694,13 +840,23 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
 
 io.use((socket, next) => {
   try {
-    const cookies = cookie.parse(socket.handshake.headers.cookie || "");
+    const cookies = cookie.parse(
+      socket.handshake.headers.cookie || ""
+    );
+
     const token = cookies.zapchat_token;
 
-    if (!token) return next(new Error("Not signed in"));
+    if (!token) {
+      return next(new Error("Not signed in"));
+    }
 
     const payload = jwt.verify(token, JWT_SECRET);
-    socket.user = { id: payload.sub, username: payload.username };
+
+    socket.user = {
+      id: payload.sub,
+      username: payload.username
+    };
+
     next();
   } catch {
     next(new Error("Not signed in"));
@@ -713,21 +869,22 @@ io.use((socket, next) => {
 
 io.on("connection", socket => {
   const userId = socket.user.id;
-  const userRoom = `user:${userId}`;
 
-  socket.join(userRoom);
+  socket.join(`user:${userId}`);
 
-  onlineUsers.set(userId, (onlineUsers.get(userId) || 0) + 1);
-
-  console.log("SOCKET CONNECTED:", {
-    username: socket.user.username,
+  onlineUsers.set(
     userId,
-    socketId: socket.id,
-    room: userRoom,
-    roomSize: io.sockets.adapter.rooms.get(userRoom)?.size || 0
+    (onlineUsers.get(userId) || 0) + 1
+  );
+
+  console.log("Socket connected:", socket.user.username);
+
+  io.emit("presence", {
+    userId,
+    online: true
   });
 
-  io.emit("presence", { userId, online: true });
+  /* JOIN CONVERSATION */
 
   socket.on("join_conversation", async conversationId => {
     try {
@@ -741,27 +898,36 @@ io.on("connection", socket => {
     }
   });
 
-  /* =========================================
-     SEND MESSAGE
-  ========================================= */
+  /* SEND MESSAGE */
 
   socket.on("send_message", async (data, acknowledge) => {
-    const ack = typeof acknowledge === "function" ? acknowledge : () => {};
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
 
     try {
       const conversationId = String(data?.conversationId || "");
       const body = String(data?.body || "").trim();
 
       if (!conversationId || !body) {
-        return ack({ ok: false, error: "Write a message first." });
+        return ack({
+          ok: false,
+          error: "Write a message first."
+        });
       }
 
       if (body.length > 4000) {
-        return ack({ ok: false, error: "Messages can be up to 4,000 characters." });
+        return ack({
+          ok: false,
+          error: "Messages can be up to 4,000 characters."
+        });
       }
 
       if (!(await isConversationMember(conversationId, userId))) {
-        return ack({ ok: false, error: "Conversation not found." });
+        return ack({
+          ok: false,
+          error: "Conversation not found."
+        });
       }
 
       const id = crypto.randomUUID();
@@ -783,83 +949,96 @@ io.on("connection", socket => {
         createdAt
       };
 
-      io.to(`conversation:${conversationId}`).emit("new_message", message);
+      io.to(`conversation:${conversationId}`).emit(
+        "new_message",
+        message
+      );
 
-      const participant = await getConversationParticipants(conversationId);
+      const participant =
+        await getConversationParticipants(conversationId);
 
       if (participant) {
-        const recipientId = participant.user1_id === userId
-          ? participant.user2_id
-          : participant.user1_id;
+        const recipientId =
+          participant.user1_id === userId
+            ? participant.user2_id
+            : participant.user1_id;
 
         void sendPushToUser(recipientId);
       }
 
-      ack({ ok: true, message });
+      ack({
+        ok: true,
+        message
+      });
     } catch (error) {
       console.error("Send message error:", error);
-      ack({ ok: false, error: "Message could not be sent. Please try again." });
+
+      ack({
+        ok: false,
+        error: "Message could not be sent. Please try again."
+      });
     }
   });
 
-  /* =========================================
-     VOICE CALL — INVITE
-  ========================================= */
+  /* VOICE CALL: INVITE */
 
   socket.on("call:invite", async (data, acknowledge) => {
-    const ack = typeof acknowledge === "function" ? acknowledge : () => {};
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
 
     try {
       const conversationId = String(data?.conversationId || "");
       const callId = String(data?.callId || "");
 
-      console.log("CALL INVITE RECEIVED:", {
-        caller: socket.user.username,
-        callerId: userId,
-        conversationId,
-        callId
-      });
-
       if (!conversationId || !callId || callId.length > 100) {
-        return ack({ ok: false, error: "Invalid call information." });
+        return ack({
+          ok: false,
+          error: "Invalid call information."
+        });
       }
 
       if (!(await isConversationMember(conversationId, userId))) {
-        return ack({ ok: false, error: "Conversation not found." });
+        return ack({
+          ok: false,
+          error: "Conversation not found."
+        });
       }
 
-      const participants = await getConversationParticipants(conversationId);
+      const participants =
+        await getConversationParticipants(conversationId);
 
       if (!participants) {
-        return ack({ ok: false, error: "Conversation not found." });
+        return ack({
+          ok: false,
+          error: "Conversation not found."
+        });
       }
 
-      const recipientId = participants.user1_id === userId
-        ? participants.user2_id
-        : participants.user1_id;
+      const recipientId =
+        participants.user1_id === userId
+          ? participants.user2_id
+          : participants.user1_id;
 
-      const recipientRoom = `user:${recipientId}`;
-      const recipientSockets = io.sockets.adapter.rooms.get(recipientRoom)?.size || 0;
-
-      console.log("CALL DEBUG:", {
-        caller: socket.user.username,
-        recipientId,
-        recipientRoom,
-        recipientSockets,
-        recipientOnlineCount: onlineUsers.get(recipientId) || 0,
-        callId
-      });
-
-      if (recipientSockets === 0) {
-        return ack({ ok: false, error: "This user is offline." });
+      if (!(onlineUsers.get(recipientId) > 0)) {
+        return ack({
+          ok: false,
+          error: "This user is offline."
+        });
       }
 
       if (activeCalls.has(callId)) {
-        return ack({ ok: false, error: "This call already exists." });
+        return ack({
+          ok: false,
+          error: "This call already exists."
+        });
       }
 
       if (getCallForUser(userId) || getCallForUser(recipientId)) {
-        return ack({ ok: false, error: "One of the users is already in a call." });
+        return ack({
+          ok: false,
+          error: "One of the users is already in a call."
+        });
       }
 
       const call = {
@@ -872,41 +1051,48 @@ io.on("connection", socket => {
 
       activeCalls.set(callId, call);
 
-      const incomingPayload = {
+      console.log("Sending incoming call to:", recipientId);
+
+      io.to(`user:${recipientId}`).emit("call:incoming", {
         callId,
         conversationId,
         caller: {
           id: userId,
           username: socket.user.username
         }
-      };
-
-      io.to(recipientRoom).emit("call:incoming", incomingPayload);
-
-      console.log("CALL INCOMING EVENT SENT:", {
-        callId,
-        recipientId,
-        recipientSockets
       });
 
-      ack({ ok: true, callId });
+      ack({
+        ok: true,
+        callId
+      });
+
+      console.log("Voice call invited:", callId);
     } catch (error) {
       console.error("Call invite error:", error);
-      ack({ ok: false, error: "Could not start the call." });
+
+      ack({
+        ok: false,
+        error: "Could not start the call."
+      });
     }
   });
 
-  /* =========================================
-     VOICE CALL — ACCEPT
-  ========================================= */
+  /* VOICE CALL: ACCEPT */
 
   socket.on("call:accept", (data, acknowledge) => {
-    const ack = typeof acknowledge === "function" ? acknowledge : () => {};
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
     const callId = String(data?.callId || "");
     const call = activeCalls.get(callId);
 
     if (!call || call.recipientId !== userId) {
-      return ack({ ok: false, error: "This call is no longer available." });
+      return ack({
+        ok: false,
+        error: "This call is no longer available."
+      });
     }
 
     call.accepted = true;
@@ -916,60 +1102,85 @@ io.on("connection", socket => {
       userId
     });
 
-    console.log("CALL ACCEPTED:", callId);
     ack({ ok: true });
+
+    console.log("Voice call accepted:", callId);
   });
 
-  /* =========================================
-     VOICE CALL — DECLINE / BUSY
-  ========================================= */
+  /* VOICE CALL: DECLINE */
 
   socket.on("call:decline", (data, acknowledge) => {
-    const ack = typeof acknowledge === "function" ? acknowledge : () => {};
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
     const callId = String(data?.callId || "");
     const call = activeCalls.get(callId);
 
     if (!call || call.recipientId !== userId) {
-      return ack({ ok: false, error: "This call is no longer available." });
+      return ack({
+        ok: false,
+        error: "This call is no longer available."
+      });
     }
 
     finishCall(callId, "declined");
     ack({ ok: true });
   });
 
+  /* VOICE CALL: BUSY */
+
   socket.on("call:busy", (data, acknowledge) => {
-    const ack = typeof acknowledge === "function" ? acknowledge : () => {};
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
     const callId = String(data?.callId || "");
     const call = activeCalls.get(callId);
 
     if (!call || call.recipientId !== userId) {
-      return ack({ ok: false, error: "This call is no longer available." });
+      return ack({
+        ok: false,
+        error: "This call is no longer available."
+      });
     }
 
     finishCall(callId, "busy");
     ack({ ok: true });
   });
 
-  /* =========================================
-     VOICE CALL — WEBRTC SIGNALING
-  ========================================= */
+  /* VOICE CALL: WEBRTC SIGNALING */
 
   socket.on("call:signal", (data, acknowledge) => {
-    const ack = typeof acknowledge === "function" ? acknowledge : () => {};
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
     const callId = String(data?.callId || "");
     const signal = data?.signal;
+
     const call = activeCalls.get(callId);
 
     if (
       !call ||
       !call.accepted ||
-      (call.callerId !== userId && call.recipientId !== userId)
+      (call.callerId !== userId &&
+       call.recipientId !== userId)
     ) {
-      return ack({ ok: false, error: "Call is not active." });
+      return ack({
+        ok: false,
+        error: "Call is not active."
+      });
     }
 
-    if (!signal || !["offer", "answer", "ice"].includes(signal.type)) {
-      return ack({ ok: false, error: "Invalid call signal." });
+    if (
+      !signal ||
+      !["offer", "answer", "ice"].includes(signal.type)
+    ) {
+      return ack({
+        ok: false,
+        error: "Invalid call signal."
+      });
     }
 
     let signalSize;
@@ -977,14 +1188,21 @@ io.on("connection", socket => {
     try {
       signalSize = JSON.stringify(signal).length;
     } catch {
-      return ack({ ok: false, error: "Invalid call signal." });
+      return ack({
+        ok: false,
+        error: "Invalid call signal."
+      });
     }
 
     if (signalSize > 64000) {
-      return ack({ ok: false, error: "Call signal is too large." });
+      return ack({
+        ok: false,
+        error: "Call signal is too large."
+      });
     }
 
-    const recipientId = getOtherCallParticipant(call, userId);
+    const recipientId =
+      getOtherCallParticipant(call, userId);
 
     io.to(`user:${recipientId}`).emit("call:signal", {
       callId,
@@ -995,43 +1213,47 @@ io.on("connection", socket => {
     ack({ ok: true });
   });
 
-  /* =========================================
-     VOICE CALL — END
-  ========================================= */
+  /* VOICE CALL: END */
 
   socket.on("call:end", (data, acknowledge) => {
-    const ack = typeof acknowledge === "function" ? acknowledge : () => {};
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
     const callId = String(data?.callId || "");
     const call = activeCalls.get(callId);
 
-    if (!call || (call.callerId !== userId && call.recipientId !== userId)) {
-      return ack({ ok: false, error: "Call not found." });
+    if (
+      !call ||
+      (call.callerId !== userId &&
+       call.recipientId !== userId)
+    ) {
+      return ack({
+        ok: false,
+        error: "Call not found."
+      });
     }
 
     finishCall(callId, "ended");
     ack({ ok: true });
   });
 
-  /* =========================================
-     DISCONNECT
-  ========================================= */
+  /* DISCONNECT */
 
-  socket.on("disconnect", reason => {
-    const count = Math.max(0, (onlineUsers.get(userId) || 1) - 1);
-
-    console.log("SOCKET DISCONNECTED:", {
-      username: socket.user.username,
-      userId,
-      socketId: socket.id,
-      reason,
-      remainingConnections: count
-    });
+  socket.on("disconnect", () => {
+    const count = Math.max(
+      0,
+      (onlineUsers.get(userId) || 1) - 1
+    );
 
     if (count === 0) {
       onlineUsers.delete(userId);
 
       for (const call of [...activeCalls.values()]) {
-        if (call.callerId === userId || call.recipientId === userId) {
+        if (
+          call.callerId === userId ||
+          call.recipientId === userId
+        ) {
           finishCall(call.callId, "disconnected");
         }
       }
@@ -1039,7 +1261,12 @@ io.on("connection", socket => {
       onlineUsers.set(userId, count);
     }
 
-    io.emit("presence", { userId, online: count > 0 });
+    io.emit("presence", {
+      userId,
+      online: count > 0
+    });
+
+    console.log("Socket disconnected:", socket.user.username);
   });
 });
 
@@ -1047,15 +1274,23 @@ io.on("connection", socket => {
    SERVE THE APP
 ========================================= */
 
-app.get("*", (req, res, next) => {
-  if (req.path.startsWith("/api/")) return next();
+// Regex fallback works with Express 4 and Express 5.
+app.get(/.*/, (req, res, next) => {
+  if (req.path.startsWith("/api/")) {
+    return next();
+  }
 
-  res.sendFile(path.join(__dirname, "public", "index.html"));
+  res.sendFile(
+    path.join(__dirname, "public", "index.html")
+  );
 });
 
 app.use((err, _req, res, _next) => {
-  console.error(err);
-  res.status(500).json({ error: "Something went wrong." });
+  console.error("Server error:", err);
+
+  res.status(500).json({
+    error: "Something went wrong."
+  });
 });
 
 /* =========================================
