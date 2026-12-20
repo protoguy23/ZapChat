@@ -16,5 +16,11 @@
     "jsonwebtoken": "^9.0.2",
     "socket.io": "^4.8.1",
     "web-push": "^3.6.7"
-  }
+    "@capacitor/core": "^7.4.3",
+"@capacitor/ios": "^7.4.3"
+  },
+    "devDependencies": {
+      "@capacitor/cli": "^7.4.3"
+    }
+  
 }
