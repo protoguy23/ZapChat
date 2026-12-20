@@ -249,6 +249,26 @@ app.post("/api/push/subscribe", requireAuth, async (req, res) => {
     return res.status(503).json({
       error: "Push notifications are not configured on this server."
     });
+    
+app.get("/api/push/status", requireAuth, async (req, res) => {
+  try {
+    const result = await db.execute({
+      sql: "SELECT COUNT(*) AS total FROM push_subscriptions WHERE user_id = ?",
+      args: [req.user.id]
+    });
+
+    res.json({
+      pushEnabled,
+      savedSubscriptions: Number(result.rows[0].total)
+    });
+  } catch (error) {
+    console.error("Push status error:", error);
+    res.status(500).json({
+      error: "Could not check saved subscriptions."
+    });
+  }
+});
+
   }
 app.get("/api/push/status", requireAuth, async (req, res) => {
   try {
