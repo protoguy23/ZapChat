@@ -267,7 +267,12 @@ async function sendPushToUser(userId) {
         console.log("Push notification sent successfully.");
 
       } catch (error) {
-        console.error("Push delivery error:", error);
+        console.error("Push delivery error:", {
+  message: error.message,
+  statusCode: error.statusCode,
+  body: error.body,
+  endpoint: error.endpoint
+});
 
         if (error.statusCode === 404 || error.statusCode === 410) {
           await db.execute({
