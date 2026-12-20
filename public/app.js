@@ -1,4 +1,3 @@
-
 "use strict";
 
 /* =========================================
@@ -86,11 +85,14 @@ async function registerPushServiceWorker() {
     throw new Error("Service workers are not supported.");
   }
 
-  const registration = await navigator.serviceWorker.register("/sw.js");
+  const registration = await navigator.serviceWorker.register(
+    "/sw.js",
+    { scope: "/" }
+  );
 
-  await navigator.serviceWorker.ready;
+  const readyRegistration = await navigator.serviceWorker.ready;
 
-  return registration;
+  return readyRegistration || registration;
 }
 
 async function updatePushButton() {
@@ -107,9 +109,8 @@ async function updatePushButton() {
     return;
   }
 
-  button.disabled = pushBusy;
-
   if (pushBusy) {
+    button.disabled = true;
     button.textContent = "Enabling...";
     return;
   }
@@ -131,6 +132,7 @@ async function updatePushButton() {
       : "Enable notifications";
 
     button.classList.toggle("enabled", enabled);
+
   } catch (error) {
     console.error("Push state check failed:", error);
     button.textContent = "Enable notifications";
@@ -138,11 +140,6 @@ async function updatePushButton() {
 
   button.disabled = false;
 }
-
-/*
-  Save an existing browser subscription to the
-  currently signed-in ZapChat account.
-*/
 
 async function savePushSubscription(subscription) {
   if (!subscription) {
@@ -157,12 +154,6 @@ async function savePushSubscription(subscription) {
   });
 }
 
-/*
-  When the user already granted permission,
-  reconnect the saved browser subscription
-  to their current account.
-*/
-
 async function syncExistingPushSubscription() {
   if (
     !currentUser ||
@@ -174,8 +165,7 @@ async function syncExistingPushSubscription() {
   }
 
   try {
-    const registration =
-      await registerPushServiceWorker();
+    const registration = await registerPushServiceWorker();
 
     const subscription =
       await registration.pushManager.getSubscription();
@@ -183,6 +173,7 @@ async function syncExistingPushSubscription() {
     if (subscription) {
       await savePushSubscription(subscription);
     }
+
   } catch (error) {
     console.error("Push subscription sync failed:", error);
   }
@@ -190,43 +181,49 @@ async function syncExistingPushSubscription() {
   await updatePushButton();
 }
 
-/*
-  Enable notifications when the actual button
-  is pressed.
-*/
-
 async function enablePushNotifications() {
   const button = $("pushBtn");
 
   if (!button || pushBusy) return;
 
+  if (
+    !("Notification" in window) ||
+    !("serviceWorker" in navigator) ||
+    !("PushManager" in window)
+  ) {
+    alert("Push notifications are not supported here.");
+    return;
+  }
+
+  if (!currentUser) {
+    alert("Please sign in first.");
+    return;
+  }
+
+  /*
+    Request permission immediately.
+    Do not await another operation before this call.
+  */
+
+  let permissionPromise = Promise.resolve(
+    Notification.permission
+  );
+
+  if (Notification.permission === "default") {
+    permissionPromise = Notification.requestPermission();
+  }
+
   pushBusy = true;
-  await updatePushButton();
+  button.disabled = true;
+  button.textContent = "Enabling...";
 
   try {
-    if (
-      !("Notification" in window) ||
-      !("serviceWorker" in navigator) ||
-      !("PushManager" in window)
-    ) {
-      throw new Error(
-        "Push notifications are not supported by this browser."
-      );
-    }
-
-    if (!currentUser) {
-      throw new Error("Please sign in first.");
-    }
-
-    let permission = Notification.permission;
-
-    if (permission !== "granted") {
-      permission = await Notification.requestPermission();
-    }
+    const permission = await permissionPromise;
 
     if (permission !== "granted") {
       throw new Error(
-        "Notification permission was not granted. Check your browser settings."
+        "Notification permission is " + permission +
+        ". Check Settings → Notifications → ZapChat."
       );
     }
 
@@ -239,21 +236,43 @@ async function enablePushNotifications() {
       throw new Error("The server did not provide a push key.");
     }
 
+    const expectedKey =
+      urlBase64ToUint8Array(keyData.publicKey);
+
     let subscription =
       await registration.pushManager.getSubscription();
+
+    /*
+      Check whether the existing subscription uses
+      the server's current VAPID public key.
+    */
+
+    if (subscription) {
+      const existingKey =
+        subscription.options.applicationServerKey;
+
+      const keysMatch =
+        existingKey &&
+        expectedKey.length === existingKey.byteLength &&
+        expectedKey.every(
+          (byte, index) => byte === existingKey[index]
+        );
+
+      if (!keysMatch) {
+        await subscription.unsubscribe();
+        subscription = null;
+      }
+    }
 
     if (!subscription) {
       subscription =
         await registration.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey:
-            urlBase64ToUint8Array(keyData.publicKey)
+          applicationServerKey: expectedKey
         });
     }
 
     await savePushSubscription(subscription);
-
-    await updatePushButton();
 
     alert("ZapChat notifications are enabled!");
 
@@ -271,7 +290,9 @@ async function enablePushNotifications() {
   }
 }
 
-/* Connect the real notification button once. */
+/* =========================================
+   NOTIFICATION BUTTON
+   ========================================= */
 
 const pushButton = $("pushBtn");
 
