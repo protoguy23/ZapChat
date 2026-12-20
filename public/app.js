@@ -1,4 +1,10 @@
 
+"use strict";
+
+/* =========================================
+   ZAPCHAT — MAIN APP
+   ========================================= */
+
 const $ = id => document.getElementById(id);
 
 let currentUser = null;
@@ -7,6 +13,11 @@ let activeConversationId = null;
 let socket = null;
 let authMode = "login";
 let searchTimer = null;
+let pushBusy = false;
+
+/* =========================================
+   HELPERS
+   ========================================= */
 
 function escapeText(value) {
   return String(value ?? "");
@@ -44,18 +55,20 @@ async function api(url, options = {}) {
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(data.error || `Request failed (${response.status})`);
+    throw new Error(data.error || "Something went wrong.");
   }
 
   return data;
 }
 
-/* =========================
-   PUSH NOTIFICATIONS
-========================= */
+/* =========================================
+   WEB PUSH NOTIFICATIONS
+   ========================================= */
 
 function urlBase64ToUint8Array(base64String) {
-  const padding = "=".repeat((4 - base64String.length % 4) % 4);
+  const padding = "=".repeat(
+    (4 - base64String.length % 4) % 4
+  );
 
   const base64 = (base64String + padding)
     .replace(/-/g, "+")
@@ -73,9 +86,7 @@ async function registerPushServiceWorker() {
     throw new Error("Service workers are not supported.");
   }
 
-  const registration = await navigator.serviceWorker.register("/sw.js", {
-    scope: "/"
-  });
+  const registration = await navigator.serviceWorker.register("/sw.js");
 
   await navigator.serviceWorker.ready;
 
@@ -83,41 +94,215 @@ async function registerPushServiceWorker() {
 }
 
 async function updatePushButton() {
-  const btn = document.getElementById("pushBtn");
-  if (!btn) return;
+  const button = $("pushBtn");
+  if (!button) return;
 
-  if (!("Notification" in window) || !("serviceWorker" in navigator)) {
-    btn.textContent = "Notifications unavailable";
-    btn.disabled = true;
+  if (
+    !("Notification" in window) ||
+    !("serviceWorker" in navigator) ||
+    !("PushManager" in window)
+  ) {
+    button.textContent = "Notifications unavailable";
+    button.disabled = true;
     return;
   }
 
-  const registration = await navigator.serviceWorker.getRegistration();
-  const subscription = registration
-    ? await registration.pushManager.getSubscription()
-    : null;
+  button.disabled = pushBusy;
 
-  const enabled =
-    Notification.permission === "granted" && !!subscription;
+  if (pushBusy) {
+    button.textContent = "Enabling...";
+    return;
+  }
 
-  btn.textContent = enabled
-    ? "Notifications enabled"
-    : "Enable notifications";
+  try {
+    const registration =
+      await navigator.serviceWorker.getRegistration("/");
 
-  btn.classList.toggle("enabled", enabled);
+    const subscription = registration
+      ? await registration.pushManager.getSubscription()
+      : null;
+
+    const enabled =
+      Notification.permission === "granted" &&
+      !!subscription;
+
+    button.textContent = enabled
+      ? "Notifications enabled"
+      : "Enable notifications";
+
+    button.classList.toggle("enabled", enabled);
+  } catch (error) {
+    console.error("Push state check failed:", error);
+    button.textContent = "Enable notifications";
+  }
+
+  button.disabled = false;
 }
-/* =========================
+
+/*
+  Save an existing browser subscription to the
+  currently signed-in ZapChat account.
+*/
+
+async function savePushSubscription(subscription) {
+  if (!subscription) {
+    throw new Error("No push subscription was found.");
+  }
+
+  await api("/api/push/subscribe", {
+    method: "POST",
+    body: JSON.stringify({
+      subscription: subscription.toJSON()
+    })
+  });
+}
+
+/*
+  When the user already granted permission,
+  reconnect the saved browser subscription
+  to their current account.
+*/
+
+async function syncExistingPushSubscription() {
+  if (
+    !currentUser ||
+    !("Notification" in window) ||
+    Notification.permission !== "granted"
+  ) {
+    await updatePushButton();
+    return;
+  }
+
+  try {
+    const registration =
+      await registerPushServiceWorker();
+
+    const subscription =
+      await registration.pushManager.getSubscription();
+
+    if (subscription) {
+      await savePushSubscription(subscription);
+    }
+  } catch (error) {
+    console.error("Push subscription sync failed:", error);
+  }
+
+  await updatePushButton();
+}
+
+/*
+  Enable notifications when the actual button
+  is pressed.
+*/
+
+async function enablePushNotifications() {
+  const button = $("pushBtn");
+
+  if (!button || pushBusy) return;
+
+  pushBusy = true;
+  await updatePushButton();
+
+  try {
+    if (
+      !("Notification" in window) ||
+      !("serviceWorker" in navigator) ||
+      !("PushManager" in window)
+    ) {
+      throw new Error(
+        "Push notifications are not supported by this browser."
+      );
+    }
+
+    if (!currentUser) {
+      throw new Error("Please sign in first.");
+    }
+
+    let permission = Notification.permission;
+
+    if (permission !== "granted") {
+      permission = await Notification.requestPermission();
+    }
+
+    if (permission !== "granted") {
+      throw new Error(
+        "Notification permission was not granted. Check your browser settings."
+      );
+    }
+
+    const registration =
+      await registerPushServiceWorker();
+
+    const keyData = await api("/api/push/key");
+
+    if (!keyData.publicKey) {
+      throw new Error("The server did not provide a push key.");
+    }
+
+    let subscription =
+      await registration.pushManager.getSubscription();
+
+    if (!subscription) {
+      subscription =
+        await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey:
+            urlBase64ToUint8Array(keyData.publicKey)
+        });
+    }
+
+    await savePushSubscription(subscription);
+
+    await updatePushButton();
+
+    alert("ZapChat notifications are enabled!");
+
+  } catch (error) {
+    console.error("Enable notifications error:", error);
+
+    alert(
+      error.message ||
+      "Could not enable notifications."
+    );
+
+  } finally {
+    pushBusy = false;
+    await updatePushButton();
+  }
+}
+
+/* Connect the real notification button once. */
+
+const pushButton = $("pushBtn");
+
+if (pushButton) {
+  pushButton.addEventListener(
+    "click",
+    enablePushNotifications
+  );
+}
+
+/* =========================================
    AUTHENTICATION
-========================= */
+   ========================================= */
 
 function showAuth(mode = "login") {
   authMode = mode;
 
-  $("loginTab").classList.toggle("active", mode === "login");
-  $("registerTab").classList.toggle("active", mode === "register");
+  $("loginTab").classList.toggle(
+    "active",
+    mode === "login"
+  );
+
+  $("registerTab").classList.toggle(
+    "active",
+    mode === "register"
+  );
 
   $("authTitle").textContent =
-    mode === "login" ? "Welcome back" : "Join ZapChat";
+    mode === "login"
+      ? "Welcome back"
+      : "Join ZapChat";
 
   $("authSubtitle").textContent =
     mode === "login"
@@ -125,10 +310,14 @@ function showAuth(mode = "login") {
       : "Create an account and start chatting.";
 
   $("authSubmit").textContent =
-    mode === "login" ? "Log in" : "Create account";
+    mode === "login"
+      ? "Log in"
+      : "Create account";
 
   $("password").autocomplete =
-    mode === "login" ? "current-password" : "new-password";
+    mode === "login"
+      ? "current-password"
+      : "new-password";
 
   $("authError").textContent = "";
 }
@@ -161,35 +350,39 @@ $("authForm").onsubmit = async event => {
 
   } finally {
     $("authSubmit").disabled = false;
+
     $("authSubmit").textContent =
-      authMode === "login" ? "Log in" : "Create account";
+      authMode === "login"
+        ? "Log in"
+        : "Create account";
   }
 };
 
-/* =========================
-   START APPLICATION
-========================= */
+/* =========================================
+   APP STARTUP
+   ========================================= */
 
 async function startApp() {
   $("authScreen").hidden = true;
 
   $("myName").textContent = currentUser.username;
-  $("myAvatar").textContent = initials(currentUser.username);
+  $("myAvatar").textContent =
+    initials(currentUser.username);
 
-  // Register in the background. Push permission is requested
-  // only when the user presses the notification button.
   registerPushServiceWorker().catch(error => {
-    console.error("Service worker registration failed:", error);
+    console.error("Service worker setup failed:", error);
   });
 
   await loadConversations();
 
   connectSocket();
+
+  await syncExistingPushSubscription();
 }
 
-/* =========================
+/* =========================================
    CONVERSATIONS
-========================= */
+   ========================================= */
 
 async function loadConversations() {
   const data = await api("/api/conversations");
@@ -200,19 +393,27 @@ async function loadConversations() {
 
   if (socket) {
     conversations.forEach(conversation => {
-      socket.emit("join_conversation", conversation.id);
+      socket.emit(
+        "join_conversation",
+        conversation.id
+      );
     });
   }
 }
 
 function renderChats() {
-  const query = $("searchChats").value.trim().toLowerCase();
+  const query = $("searchChats").value
+    .trim()
+    .toLowerCase();
+
   const list = $("chatList");
 
   list.replaceChildren();
 
   const filtered = conversations.filter(conversation =>
-    conversation.otherUser.username.toLowerCase().includes(query)
+    conversation.otherUser.username
+      .toLowerCase()
+      .includes(query)
   );
 
   if (!filtered.length) {
@@ -234,14 +435,17 @@ function renderChats() {
 
     item.className =
       "chat" +
-      (activeConversationId === conversation.id ? " active" : "");
+      (activeConversationId === conversation.id
+        ? " active"
+        : "");
 
     const wrap = document.createElement("div");
     wrap.className = "avatar-wrap";
 
     const avatar = document.createElement("div");
     avatar.className = "avatar";
-    avatar.textContent = initials(conversation.otherUser.username);
+    avatar.textContent =
+      initials(conversation.otherUser.username);
 
     wrap.append(avatar);
 
@@ -259,11 +463,13 @@ function renderChats() {
 
     const name = document.createElement("span");
     name.className = "chat-name";
-    name.textContent = conversation.otherUser.username;
+    name.textContent =
+      conversation.otherUser.username;
 
     const time = document.createElement("span");
     time.className = "time";
-    time.textContent = formatTime(conversation.lastMessageAt);
+    time.textContent =
+      formatTime(conversation.lastMessageAt);
 
     top.append(name, time);
 
@@ -275,9 +481,11 @@ function renderChats() {
       (conversation.lastMessage || "Start a conversation");
 
     info.append(top, preview);
+
     item.append(wrap, info);
 
-    item.onclick = () => openConversation(conversation.id);
+    item.onclick = () =>
+      openConversation(conversation.id);
 
     list.append(item);
   });
@@ -285,24 +493,27 @@ function renderChats() {
 
 $("searchChats").oninput = renderChats;
 
-/* =========================
+/* =========================================
    SOCKET.IO
-========================= */
+   ========================================= */
 
 function connectSocket() {
-  if (socket) socket.disconnect();
+  if (socket) {
+    socket.disconnect();
+  }
 
   socket = io();
 
   socket.on("connect", () => {
     conversations.forEach(conversation => {
-      socket.emit("join_conversation", conversation.id);
+      socket.emit(
+        "join_conversation",
+        conversation.id
+      );
     });
   });
 
   socket.on("connect_error", error => {
-    console.error("Socket connection error:", error);
-
     if (error.message === "Not signed in") {
       showAuth("login");
     }
@@ -322,7 +533,9 @@ function connectSocket() {
         item => item.id === activeConversationId
       );
 
-      if (conversation) updateHeaderPresence(conversation);
+      if (conversation) {
+        updateHeaderPresence(conversation);
+      }
     }
   });
 
@@ -335,6 +548,7 @@ function connectSocket() {
 
     conversation.lastMessage = message.body;
     conversation.lastMessageAt = message.createdAt;
+
     conversation.lastMessageMine =
       message.senderId === currentUser.id;
 
@@ -346,7 +560,9 @@ function connectSocket() {
       if (
         box &&
         !box.querySelector(
-          '[data-message-id="' + CSS.escape(message.id) + '"]'
+          '[data-message-id="' +
+          CSS.escape(message.id) +
+          '"]'
         )
       ) {
         appendMessage(message);
@@ -360,15 +576,16 @@ function updateHeaderPresence(conversation) {
   const status = $("chatStatus");
 
   if (status) {
-    status.textContent = conversation.otherUser.online
-      ? "● Online"
-      : "Offline";
+    status.textContent =
+      conversation.otherUser.online
+        ? "● Online"
+        : "Offline";
   }
 }
 
-/* =========================
-   OPEN CHAT
-========================= */
+/* =========================================
+   OPEN CONVERSATION
+   ========================================= */
 
 async function openConversation(id) {
   activeConversationId = id;
@@ -377,7 +594,9 @@ async function openConversation(id) {
 
   renderChats();
 
-  const conversation = conversations.find(item => item.id === id);
+  const conversation = conversations.find(
+    item => item.id === id
+  );
 
   if (!conversation) return;
 
@@ -398,16 +617,22 @@ async function openConversation(id) {
 
   const avatar = document.createElement("div");
   avatar.className = "avatar";
-  avatar.textContent = initials(conversation.otherUser.username);
+  avatar.textContent =
+    initials(conversation.otherUser.username);
 
   const info = document.createElement("div");
   info.className = "header-info";
 
   const name = document.createElement("strong");
-  name.textContent = conversation.otherUser.username;
+  name.textContent =
+    conversation.otherUser.username;
 
   const status = document.createElement("small");
   status.id = "chatStatus";
+  status.textContent =
+    conversation.otherUser.online
+      ? "● Online"
+      : "Offline";
 
   info.append(name, status);
 
@@ -440,13 +665,13 @@ async function openConversation(id) {
 
   main.append(header, messages, composer);
 
-  updateHeaderPresence(conversation);
-
   composer.onsubmit = sendMessage;
 
   try {
     const data = await api(
-      "/api/conversations/" + encodeURIComponent(id) + "/messages"
+      "/api/conversations/" +
+      encodeURIComponent(id) +
+      "/messages"
     );
 
     if (activeConversationId !== id) return;
@@ -459,7 +684,7 @@ async function openConversation(id) {
 
     messages.append(day);
 
-    (data.messages || []).forEach(message => {
+    data.messages.forEach(message => {
       appendMessage({
         id: message.id,
         senderId: message.senderId,
@@ -481,9 +706,9 @@ async function openConversation(id) {
   }
 }
 
-/* =========================
-   MESSAGE RENDERING
-========================= */
+/* =========================================
+   MESSAGE DISPLAY AND SENDING
+   ========================================= */
 
 function appendMessage(message) {
   const box = $("messages");
@@ -494,7 +719,9 @@ function appendMessage(message) {
 
   element.className =
     "message " +
-    (message.senderId === currentUser.id ? "sent" : "received");
+    (message.senderId === currentUser.id
+      ? "sent"
+      : "received");
 
   element.dataset.messageId = message.id;
 
@@ -505,12 +732,9 @@ function appendMessage(message) {
   time.textContent = formatTime(message.createdAt);
 
   element.append(time);
+
   box.append(element);
 }
-
-/* =========================
-   SEND MESSAGE
-========================= */
 
 function sendMessage(event) {
   event.preventDefault();
@@ -518,7 +742,9 @@ function sendMessage(event) {
   const input = $("messageInput");
   const body = input.value.trim();
 
-  if (!body || !activeConversationId || !socket) return;
+  if (!body || !activeConversationId || !socket) {
+    return;
+  }
 
   input.disabled = true;
 
@@ -532,7 +758,11 @@ function sendMessage(event) {
       input.disabled = false;
 
       if (!result?.ok) {
-        alert(result?.error || "Could not send message.");
+        alert(
+          result?.error ||
+          "Could not send message."
+        );
+
         input.focus();
         return;
       }
@@ -543,9 +773,9 @@ function sendMessage(event) {
   );
 }
 
-/* =========================
+/* =========================================
    NEW CHAT
-========================= */
+   ========================================= */
 
 $("newChatBtn").onclick = () => {
   $("newChatModal").hidden = false;
@@ -584,12 +814,12 @@ $("userSearch").oninput = () => {
       results.replaceChildren();
 
       if (!data.users.length) {
-        const empty = document.createElement("p");
+        const paragraph = document.createElement("p");
 
-        empty.style.color = "#8993a5";
-        empty.textContent = "No users found.";
+        paragraph.style.color = "#8993a5";
+        paragraph.textContent = "No users found.";
 
-        results.append(empty);
+        results.append(paragraph);
         return;
       }
 
@@ -608,7 +838,9 @@ $("userSearch").oninput = () => {
         strong.textContent = user.username;
 
         const small = document.createElement("small");
-        small.textContent = user.online ? "Online" : "Offline";
+        small.textContent = user.online
+          ? "Online"
+          : "Offline";
 
         meta.append(strong, small);
         row.append(avatar, meta);
@@ -616,7 +848,8 @@ $("userSearch").oninput = () => {
         row.onclick = async () => {
           try {
             const result = await api(
-              "/api/conversations/" + encodeURIComponent(user.id),
+              "/api/conversations/" +
+              encodeURIComponent(user.id),
               {
                 method: "POST",
                 body: "{}"
@@ -641,7 +874,10 @@ $("userSearch").oninput = () => {
             $("newChatModal").hidden = true;
 
             if (socket) {
-              socket.emit("join_conversation", conversation.id);
+              socket.emit(
+                "join_conversation",
+                conversation.id
+              );
             }
 
             renderChats();
@@ -661,9 +897,9 @@ $("userSearch").oninput = () => {
   }, 250);
 };
 
-/* =========================
+/* =========================================
    LOGOUT
-========================= */
+   ========================================= */
 
 $("logoutBtn").onclick = async () => {
   try {
@@ -688,13 +924,15 @@ $("logoutBtn").onclick = async () => {
   $("authScreen").hidden = false;
 
   showAuth("login");
+
+  updatePushButton();
 };
 
-/* =========================
+/* =========================================
    RESTORE SESSION
-========================= */
+   ========================================= */
 
-(async () => {
+(async function initializeApp() {
   try {
     const data = await api("/api/me");
 
@@ -704,5 +942,6 @@ $("logoutBtn").onclick = async () => {
 
   } catch (error) {
     $("authScreen").hidden = false;
+    await updatePushButton();
   }
 })();
