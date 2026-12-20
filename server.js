@@ -1,3 +1,4 @@
+"use strict";
 
 require("dotenv").config();
 
@@ -63,22 +64,14 @@ const app = express();
 const server = http.createServer(app);
 
 const io = new Server(server, {
-  maxHttpBufferSize: 1e6
+  maxHttpBufferSize: 1e6,
+  cors: {
+    origin: true,
+    credentials: true
+  }
 });
 
 const onlineUsers = new Map();
-
-/*
-  Active calls:
-  callId -> {
-    callId,
-    conversationId,
-    callerId,
-    recipientId,
-    accepted
-  }
-*/
-
 const activeCalls = new Map();
 
 app.disable("x-powered-by");
@@ -90,8 +83,9 @@ app.use(helmet({
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.socket.io"],
       styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", "data:"],
-      connectSrc: ["'self'", "ws:", "wss:"]
+      imgSrc: ["'self'", "data:", "blob:"],
+      connectSrc: ["'self'", "ws:", "wss:"],
+      mediaSrc: ["'self'", "blob:"]
     }
   }
 }));
@@ -162,7 +156,6 @@ function requireAuth(req, res, next) {
     };
 
     next();
-
   } catch {
     return res.status(401).json({
       error: "Your session expired. Please sign in again."
@@ -283,15 +276,20 @@ function finishCall(callId, reason = "ended") {
 
   activeCalls.delete(callId);
 
-  io.to(`user:${call.callerId}`).emit("call:ended", {
+  const eventData = {
     callId,
     reason
-  });
+  };
 
-  io.to(`user:${call.recipientId}`).emit("call:ended", {
-    callId,
-    reason
-  });
+  io.to(`user:${call.callerId}`).emit(
+    "call:ended",
+    eventData
+  );
+
+  io.to(`user:${call.recipientId}`).emit(
+    "call:ended",
+    eventData
+  );
 
   console.log("Voice call finished:", callId, reason);
 
@@ -316,10 +314,7 @@ async function sendPushToUser(userId) {
       args: [userId]
     });
 
-    console.log(
-      "Push subscriptions found:",
-      result.rows.length
-    );
+    console.log("Push subscriptions found:", result.rows.length);
 
     let sent = 0;
 
@@ -337,7 +332,6 @@ async function sendPushToUser(userId) {
         sent++;
 
         console.log("Push notification sent successfully.");
-
       } catch (error) {
         console.error("Push delivery error:", {
           message: error.message,
@@ -358,7 +352,6 @@ async function sendPushToUser(userId) {
     }
 
     return sent;
-
   } catch (error) {
     console.error("Push lookup error:", error);
     return 0;
@@ -420,7 +413,6 @@ app.post("/api/push/subscribe", requireAuth, async (req, res) => {
     console.log("Push subscription saved for:", req.user.username);
 
     res.json({ ok: true });
-
   } catch (error) {
     console.error("Push subscription error:", error);
 
@@ -443,7 +435,6 @@ app.get("/api/push/status", requireAuth, async (req, res) => {
       pushEnabled,
       savedSubscriptions: Number(result.rows[0].total)
     });
-
   } catch (error) {
     console.error("Push status error:", error);
 
@@ -462,7 +453,6 @@ app.post("/api/push/test", requireAuth, async (req, res) => {
       sent,
       message: "Push test completed."
     });
-
   } catch (error) {
     console.error("Push test error:", error);
 
@@ -489,7 +479,6 @@ app.post("/api/push/unsubscribe", requireAuth, async (req, res) => {
     });
 
     res.json({ ok: true });
-
   } catch (error) {
     console.error("Push unsubscribe error:", error);
 
@@ -568,7 +557,6 @@ app.post("/api/register", authLimiter, async (req, res) => {
     setAuthCookie(res, user);
 
     res.status(201).json({ user });
-
   } catch (error) {
     if (String(error.message).toLowerCase().includes("unique")) {
       return res.status(409).json({
@@ -612,7 +600,6 @@ app.post("/api/login", authLimiter, async (req, res) => {
     setAuthCookie(res, user);
 
     res.json({ user });
-
   } catch (error) {
     console.error("Login error:", error);
 
@@ -663,7 +650,6 @@ app.get("/api/users", requireAuth, async (req, res) => {
         online: (onlineUsers.get(row.id) || 0) > 0
       }))
     });
-
   } catch (error) {
     console.error("User search error:", error);
 
@@ -728,7 +714,6 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
     }
 
     res.json({ conversations });
-
   } catch (error) {
     console.error("Conversation list error:", error);
 
@@ -771,7 +756,6 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
 
     if (found.rows.length) {
       id = found.rows[0].id;
-
     } else {
       id = crypto.randomUUID();
 
@@ -800,7 +784,6 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
         }
       }
     });
-
   } catch (error) {
     console.error("Create conversation error:", error);
 
@@ -839,7 +822,6 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
     }));
 
     res.json({ messages });
-
   } catch (error) {
     console.error("Message history error:", error);
 
@@ -873,7 +855,6 @@ io.use((socket, next) => {
     };
 
     next();
-
   } catch {
     next(new Error("Not signed in"));
   }
@@ -886,8 +867,6 @@ io.use((socket, next) => {
 io.on("connection", socket => {
   const userId = socket.user.id;
 
-  // Private room for reaching every connected device
-  // belonging to this user.
   socket.join(`user:${userId}`);
 
   onlineUsers.set(
@@ -911,7 +890,6 @@ io.on("connection", socket => {
       if (await isConversationMember(conversationId, userId)) {
         socket.join(`conversation:${conversationId}`);
       }
-
     } catch (error) {
       console.error("Join conversation error:", error);
     }
@@ -997,7 +975,6 @@ io.on("connection", socket => {
         ok: true,
         message
       });
-
     } catch (error) {
       console.error("Send message error:", error);
 
@@ -1009,7 +986,7 @@ io.on("connection", socket => {
   });
 
   /* =========================================
-     VOICE CALL — START
+     VOICE CALL — INVITE
   ========================================= */
 
   socket.on("call:invite", async (data, acknowledge) => {
@@ -1018,13 +995,13 @@ io.on("connection", socket => {
       : () => {};
 
     try {
-      const conversationId =
-        String(data?.conversationId || "");
+      const conversationId = String(data?.conversationId || "");
+      const callId = String(data?.callId || "");
 
-      if (!conversationId) {
+      if (!conversationId || !callId || callId.length > 100) {
         return ack({
           ok: false,
-          error: "Missing conversation."
+          error: "Invalid call information."
         });
       }
 
@@ -1057,6 +1034,13 @@ io.on("connection", socket => {
         });
       }
 
+      if (activeCalls.has(callId)) {
+        return ack({
+          ok: false,
+          error: "This call already exists."
+        });
+      }
+
       if (getCallForUser(userId) || getCallForUser(recipientId)) {
         return ack({
           ok: false,
@@ -1064,8 +1048,7 @@ io.on("connection", socket => {
         });
       }
 
-      const callId = crypto.randomUUID();
-
+      // Keep the exact call ID generated by the client.
       const call = {
         callId,
         conversationId,
@@ -1087,12 +1070,10 @@ io.on("connection", socket => {
 
       ack({
         ok: true,
-        callId,
-        recipientId
+        callId
       });
 
       console.log("Voice call invited:", callId);
-
     } catch (error) {
       console.error("Call invite error:", error);
 
@@ -1218,6 +1199,24 @@ io.on("connection", socket => {
       });
     }
 
+    let signalSize;
+
+    try {
+      signalSize = JSON.stringify(signal).length;
+    } catch {
+      return ack({
+        ok: false,
+        error: "Invalid call signal."
+      });
+    }
+
+    if (signalSize > 64000) {
+      return ack({
+        ok: false,
+        error: "Call signal is too large."
+      });
+    }
+
     const recipientId =
       getOtherCallParticipant(call, userId);
 
@@ -1258,21 +1257,11 @@ io.on("connection", socket => {
     ack({ ok: true });
   });
 
-  /* -----------------------------------------
+  /* =========================================
      DISCONNECT
-  ----------------------------------------- */
+  ========================================= */
 
   socket.on("disconnect", () => {
-    // End calls associated with this disconnected user.
-    for (const call of activeCalls.values()) {
-      if (
-        call.callerId === userId ||
-        call.recipientId === userId
-      ) {
-        finishCall(call.callId, "disconnected");
-      }
-    }
-
     const count = Math.max(
       0,
       (onlineUsers.get(userId) || 1) - 1
@@ -1280,6 +1269,16 @@ io.on("connection", socket => {
 
     if (count === 0) {
       onlineUsers.delete(userId);
+
+      // End calls only when the user's LAST socket disconnects.
+      for (const call of [...activeCalls.values()]) {
+        if (
+          call.callerId === userId ||
+          call.recipientId === userId
+        ) {
+          finishCall(call.callId, "disconnected");
+        }
+      }
     } else {
       onlineUsers.set(userId, count);
     }
