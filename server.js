@@ -191,22 +191,49 @@ async function initializeDatabase() {
 
   console.log("Turso database is ready.");
 }
-
 async function sendPushToUser(userId) {
-  if (!pushEnabled) return;
+  if (!pushEnabled) {
+    console.log("PUSH TEST: VAPID is disabled.");
+    return 0;
+  }
 
-  try {
-    const result = await db.execute({
-      sql: `SELECT endpoint, subscription_json
-            FROM push_subscriptions WHERE user_id = ?`,
-      args: [userId]
-    });
+  const result = await db.execute({
+    sql: "SELECT endpoint, subscription_json FROM push_subscriptions WHERE user_id = ?",
+    args: [userId]
+  });
 
-    const payload = JSON.stringify({
-      title: "ZapChat",
-      body: "You received a new message.",
-      url: "/"
-    });
+  console.log("PUSH TEST: subscriptions found:", result.rows.length);
+
+  let sent = 0;
+
+  for (const row of result.rows) {
+    try {
+      await webpush.sendNotification(
+        JSON.parse(row.subscription_json),
+        JSON.stringify({
+          title: "ZapChat test",
+          body: "Your push notifications are working!",
+          url: "/"
+        })
+      );
+
+      sent++;
+      console.log("PUSH TEST: notification sent successfully.");
+
+    } catch (error) {
+      console.error("PUSH TEST: delivery failed:", error);
+
+      if (error.statusCode === 404 || error.statusCode === 410) {
+        await db.execute({
+          sql: "DELETE FROM push_subscriptions WHERE endpoint = ?",
+          args: [row.endpoint]
+        });
+      }
+    }
+  }
+
+  return sent;
+}
 
     await Promise.all(result.rows.map(async row => {
       try {
