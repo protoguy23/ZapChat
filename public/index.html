@@ -111,6 +111,50 @@ main, .main, .chat-area {
 .chat-input, .message-form, .input-area {
   flex-shrink: 0;
 }
+ /* ZapChat custom context menu */
+#zapContextMenu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 175px;
+  padding: 6px;
+  background: #151d29;
+  border: 1px solid #303b4b;
+  border-radius: 13px;
+  box-shadow: 0 12px 35px #0009;
+  display: none;
+  animation: zapMenuIn .12s ease-out;
+}
+
+#zapContextMenu.show {
+  display: block;
+}
+
+#zapContextMenu button {
+  display: block;
+  width: 100%;
+  padding: 11px 13px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #eaf2f4;
+  text-align: left;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+#zapContextMenu button:hover {
+  background: #24342f;
+  color: #38d9a9;
+}
+
+#zapContextMenu .menu-danger {
+  color: #ff8585;
+}
+
+@keyframes zapMenuIn {
+  from { opacity: 0; transform: scale(.96); }
+  to { opacity: 1; transform: scale(1); }
+}
 </style>
 </head>
 <body>
