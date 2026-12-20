@@ -1,5 +1,5 @@
 
-name: ZapChat iOS Test Build
+name: ZapChat iOS IPA Build
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ jobs:
     runs-on: macos-15-intel
 
     steps:
-      - name: Get repository
+      - name: Checkout repository
         uses: actions/checkout@v5
 
       - name: Set up Node.js
@@ -29,19 +29,27 @@ jobs:
       - name: Sync Capacitor
         run: npx cap sync ios
 
-      - name: Build iOS Simulator app
+      - name: Build for real iOS devices
         run: |
           xcodebuild \
             -project ios/App/App.xcodeproj \
             -scheme App \
-            -sdk iphonesimulator \
-            -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
+            -sdk iphoneos \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
             build
 
-      - name: Save build artifact
+      - name: Package unsigned IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -r ZapChat.ipa Payload
+
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ZapChat-iOS-Test
-          path: build/Build/Products/Debug-iphonesimulator/App.app
+          name: ZapChat-Unsigned-IPA
+          path: ZapChat.ipa
