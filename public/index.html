@@ -154,18 +154,21 @@ main, .main, .chat-area {
 @keyframes zapMenuIn {
   from { opacity: 0; transform: scale(.96); }
   to { opacity: 1; transform: scale(1); }
-}
- .chat,
+.chat,
 .message {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
-  touch-action: pan-y;
 }
 
-.message * {
-  -webkit-user-select: none;
-  user-select: none;
+#zapContextMenu {
+  position: fixed;
+  z-index: 999999;
+  display: none;
+}
+
+#zapContextMenu.show {
+  display: block;
 }
 </style>
 </head>
