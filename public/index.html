@@ -1,588 +1,282 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
- <link rel="manifest" href="/manifest.json">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="ZapChat">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#090b10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ZapChat">
+<link rel="manifest" href="/manifest.json">
 <title>ZapChat</title>
 
 <style>
 *{box-sizing:border-box}
-:root{
- --bg:#090b10;
- --panel:#10141d;
- --panel2:#171d28;
- --border:#252c39;
- --text:#f3f5fa;
- --muted:#8993a5;
- --accent:#38d9a9;
- --green:#124b3d;
-}
+:root{--bg:#090b10;--panel:#10141d;--panel2:#171d28;--border:#252c39;--text:#f3f5fa;--muted:#8993a5;--accent:#38d9a9;--green:#124b3d}
 [hidden]{display:none!important}
 
-html,body{
- margin:0;
- width:100%;
- height:100%;
- min-height:0;
- overflow:hidden;
-}
-
 body{
- background:var(--bg);
- color:var(--text);
- font-family:Inter,Arial,sans-serif;
+ margin:0;background:var(--bg);color:var(--text);
+ font-family:Inter,Arial,sans-serif;height:100vh;overflow:hidden
 }
-
 button,input{font:inherit}
 button{cursor:pointer}
 
 .app{
- display:grid;
- grid-template-columns:350px minmax(0,1fr);
- height:100dvh;
- max-width:1600px;
- margin:auto;
- background:var(--panel);
- overflow:hidden;
+ display:grid;grid-template-columns:350px 1fr;height:100vh;
+ max-width:1600px;margin:auto;background:var(--panel)
 }
-
 .sidebar{
- border-right:1px solid var(--border);
- display:flex;
- flex-direction:column;
- min-width:0;
- min-height:0;
+ border-right:1px solid var(--border);display:flex;
+ flex-direction:column;min-width:0
 }
-
 .brand{
- padding:21px 20px;
- display:flex;
- align-items:center;
- justify-content:space-between;
- border-bottom:1px solid var(--border);
+ padding:21px 20px;display:flex;align-items:center;
+ justify-content:space-between;border-bottom:1px solid var(--border)
 }
-
 .logo{
- display:flex;
- align-items:center;
- gap:11px;
- font-size:23px;
- font-weight:800;
- letter-spacing:-1px;
+ display:flex;align-items:center;gap:11px;font-size:23px;
+ font-weight:800;letter-spacing:-1px
+}
+.logo-icon{
+ width:38px;height:38px;display:grid;place-items:center;
+ border-radius:13px;background:var(--accent);
+ color:#06150f;font-size:23px
 }
 .logo span{color:var(--accent)}
-
-.logo-icon{
- width:38px;
- height:38px;
- display:grid;
- place-items:center;
- border-radius:13px;
- background:var(--accent);
- color:#06150f;
- font-size:23px;
-}
-
 .icon-btn{
- border:0;
- background:var(--panel2);
- color:var(--muted);
- width:38px;
- height:38px;
- border-radius:11px;
+ border:0;background:var(--panel2);color:var(--muted);
+ width:38px;height:38px;border-radius:11px;font-size:19px
 }
 .icon-btn:hover{color:white;background:#263142}
 
 .search{
- margin:16px;
- background:var(--panel2);
- border:1px solid var(--border);
- border-radius:12px;
- padding:0 13px;
- display:flex;
- align-items:center;
- gap:10px;
+ margin:16px;background:var(--panel2);
+ border:1px solid var(--border);border-radius:12px;
+ padding:0 13px;display:flex;align-items:center;gap:10px
 }
-
 .search input{
- width:100%;
- border:0;
- outline:0;
- background:none;
- color:white;
- padding:12px 0;
+ width:100%;border:0;outline:0;background:none;
+ color:white;padding:12px 0
 }
 .search input::placeholder{color:var(--muted)}
-
 .section-label{
- padding:7px 19px 11px;
- color:var(--muted);
- font-size:11px;
- font-weight:700;
- letter-spacing:1.5px;
+ padding:7px 19px 11px;color:var(--muted);
+ font-size:11px;font-weight:700;letter-spacing:1.5px
 }
-
-.chat-list{
- overflow-y:auto;
- flex:1;
- min-height:0;
-}
-
+.chat-list{overflow-y:auto;flex:1}
 .chat{
- padding:13px 17px;
- display:flex;
- gap:12px;
- align-items:center;
- cursor:pointer;
- border-left:3px solid transparent;
+ padding:13px 17px;display:flex;gap:12px;
+ align-items:center;cursor:pointer;
+ border-left:3px solid transparent
 }
 .chat:hover{background:#171e29}
-.chat.active{
- background:#1b2630;
- border-left-color:var(--accent);
-}
-
+.chat.active{background:#1b2630;border-left-color:var(--accent)}
 .avatar{
- width:47px;
- height:47px;
- flex-shrink:0;
- border-radius:50%;
- display:grid;
- place-items:center;
- font-size:20px;
- background:#273548;
- color:var(--accent);
- font-weight:700;
- text-transform:uppercase;
+ width:47px;height:47px;flex-shrink:0;border-radius:50%;
+ display:grid;place-items:center;font-size:20px;
+ background:#273548;color:var(--accent);
+ font-weight:700;text-transform:uppercase
 }
-
-.avatar.small{
- width:42px;
- height:42px;
-}
-
+.avatar.small{width:42px;height:42px}
 .online-dot{
- width:10px;
- height:10px;
- border-radius:50%;
- background:var(--accent);
- border:2px solid var(--panel);
- position:absolute;
- right:0;
- bottom:0;
+ width:10px;height:10px;border-radius:50%;
+ background:var(--accent);border:2px solid var(--panel);
+ position:absolute;right:0;bottom:0
 }
-
-.avatar-wrap{
- position:relative;
- flex-shrink:0;
-}
-
+.avatar-wrap{position:relative;flex-shrink:0}
 .chat-info{flex:1;min-width:0}
 .chat-top,.chat-bottom{
- display:flex;
- justify-content:space-between;
- align-items:center;
- gap:6px;
+ display:flex;justify-content:space-between;
+ align-items:center;gap:6px
 }
-
 .chat-name{
- font-weight:650;
- font-size:14px;
- overflow:hidden;
- text-overflow:ellipsis;
- white-space:nowrap;
+ font-weight:650;font-size:14px;overflow:hidden;
+ text-overflow:ellipsis;white-space:nowrap
 }
-
-.time{
- font-size:10px;
- color:var(--muted);
- white-space:nowrap;
-}
-
+.time{font-size:10px;color:var(--muted);white-space:nowrap}
 .preview{
- color:var(--muted);
- font-size:12px;
- overflow:hidden;
- white-space:nowrap;
- text-overflow:ellipsis;
- margin-top:6px;
+ color:var(--muted);font-size:12px;overflow:hidden;
+ white-space:nowrap;text-overflow:ellipsis;margin-top:6px
 }
-
 .profile{
- padding:14px 18px;
- border-top:1px solid var(--border);
- display:flex;
- align-items:center;
- gap:12px;
+ padding:14px 18px;border-top:1px solid var(--border);
+ display:flex;align-items:center;gap:12px
 }
-
-.profile .avatar{
- width:39px;
- height:39px;
- font-size:15px;
-}
-
+.profile .avatar{width:39px;height:39px;font-size:15px}
 .profile-info{flex:1;min-width:0}
 .profile-info strong{font-size:13px}
 .profile-info small{
- display:block;
- color:var(--muted);
- margin-top:4px;
+ display:block;color:var(--muted);margin-top:4px
 }
+.push-btn{
+ border:1px solid #38d9a9;background:#142b27;
+ color:#38d9a9;border-radius:9px;padding:9px;
+ font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap
+}
+.push-btn:disabled{opacity:.6;cursor:wait}
 
 .main{
- display:flex;
- flex-direction:column;
- min-width:0;
- min-height:0;
- overflow:hidden;
- background:#0c1017;
+ display:flex;flex-direction:column;min-width:0;
+ background:#0c1017
 }
-
-.empty{
- margin:auto;
- text-align:center;
- color:var(--muted);
- padding:20px;
-}
-
-.empty-icon{
- font-size:60px;
- color:var(--accent);
- margin-bottom:15px;
-}
+.empty{margin:auto;text-align:center;color:var(--muted);padding:20px}
+.empty-icon{font-size:60px;color:var(--accent);margin-bottom:15px}
 .empty h2{color:white}
-
 .header{
- height:76px;
- flex-shrink:0;
- padding:0 24px;
- display:flex;
- align-items:center;
- gap:13px;
- border-bottom:1px solid var(--border);
- background:var(--panel);
+ height:76px;padding:0 24px;display:flex;
+ align-items:center;gap:13px;border-bottom:1px solid var(--border);
+ background:var(--panel)
 }
-
-.header .avatar{
- width:43px;
- height:43px;
-}
-
+.header .avatar{width:43px;height:43px}
 .header-info{flex:1;min-width:0}
 .header-info strong{font-size:15px}
 .header-info small{
- display:block;
- color:var(--accent);
- font-size:11px;
- margin-top:5px;
+ display:block;color:var(--accent);font-size:11px;margin-top:5px
 }
-
 .header-actions{display:flex;gap:9px}
-
 .messages{
- flex:1 1 auto;
- min-height:0;
- overflow-y:auto;
- overscroll-behavior:contain;
- padding:25px 7%;
- display:flex;
- flex-direction:column;
- gap:12px;
- background:
- radial-gradient(ellipse at center,rgba(34,54,64,.14),transparent 70%),
- #0c1017;
+ flex:1;overflow-y:auto;padding:25px 7%;
+ display:flex;flex-direction:column;gap:12px;
+ background:radial-gradient(ellipse at center,rgba(34,54,64,.14),transparent 70%),#0c1017
 }
-
 .day{
- align-self:center;
- padding:7px 13px;
- border-radius:9px;
- background:#19212b;
- color:var(--muted);
- font-size:11px;
- margin-bottom:10px;
+ align-self:center;padding:7px 13px;border-radius:9px;
+ background:#19212b;color:var(--muted);
+ font-size:11px;margin-bottom:10px
 }
-
 .message{
- max-width:min(68%,520px);
- padding:11px 13px 8px;
- border-radius:13px;
- font-size:13px;
- line-height:1.55;
- overflow-wrap:anywhere;
- white-space:pre-wrap;
+ max-width:min(68%,520px);padding:11px 13px 8px;
+ border-radius:13px;font-size:13px;line-height:1.55;
+ overflow-wrap:anywhere;white-space:pre-wrap
 }
-
 .message.received{
- align-self:flex-start;
- background:#1b2430;
- border-top-left-radius:3px;
+ align-self:flex-start;background:#1b2430;border-top-left-radius:3px
 }
-
 .message.sent{
- align-self:flex-end;
- background:var(--green);
- border-top-right-radius:3px;
+ align-self:flex-end;background:var(--green);border-top-right-radius:3px
 }
-
 .msg-time{
- display:block;
- text-align:right;
- font-size:9px;
- color:#a3b9b3;
- margin-top:5px;
+ display:block;text-align:right;font-size:9px;
+ color:#a3b9b3;margin-top:5px
 }
-
 .composer{
- padding:16px 22px;
- display:flex;
- flex-shrink:0;
- gap:11px;
- align-items:center;
- background:var(--panel);
- border-top:1px solid var(--border);
+ padding:16px 22px;display:flex;gap:11px;
+ align-items:center;background:var(--panel);
+ border-top:1px solid var(--border)
 }
-
 .composer input{
- flex:1;
- min-width:0;
- background:var(--panel2);
- color:white;
- border:1px solid var(--border);
- outline:none;
- padding:14px 16px;
- border-radius:13px;
+ flex:1;min-width:0;background:var(--panel2);color:white;
+ border:1px solid var(--border);outline:none;
+ padding:14px 16px;border-radius:13px
 }
-
 .composer input:focus{border-color:var(--accent)}
-
 .send{
- width:47px;
- height:47px;
- flex-shrink:0;
- border:0;
- border-radius:13px;
- background:var(--accent);
- color:#07150f;
- font-size:21px;
- font-weight:bold;
+ width:47px;height:47px;border:0;border-radius:13px;
+ background:var(--accent);color:#07150f;
+ font-size:21px;font-weight:bold
 }
 .send:hover{filter:brightness(1.1)}
 
 .auth-screen{
- position:fixed;
- inset:0;
- z-index:5;
+ position:fixed;inset:0;z-index:5;
  background:radial-gradient(circle at 50% 0%,#142a2a,#090b10 55%);
- display:grid;
- place-items:center;
- padding:20px;
+ display:grid;place-items:center;padding:20px
 }
-
 .auth-card{
- width:min(420px,100%);
- background:#111722;
- border:1px solid var(--border);
- border-radius:22px;
- padding:30px;
- box-shadow:0 25px 90px #0008;
+ width:min(420px,100%);background:#111722;
+ border:1px solid var(--border);border-radius:22px;
+ padding:30px;box-shadow:0 25px 90px #0008
 }
-
-.auth-brand{
- display:flex;
- justify-content:center;
- margin-bottom:22px;
-}
-
-.auth-card h1{
- text-align:center;
- margin:0 0 8px;
- font-size:25px;
-}
-
+.auth-brand{display:flex;justify-content:center;margin-bottom:22px}
+.auth-card h1{text-align:center;margin:0 0 8px;font-size:25px}
 .auth-sub{
- text-align:center;
- color:var(--muted);
- font-size:13px;
- margin:0 0 24px;
+ text-align:center;color:var(--muted);
+ font-size:13px;margin:0 0 24px
 }
-
 .auth-tabs{
- display:grid;
- grid-template-columns:1fr 1fr;
- background:#0b1018;
- padding:4px;
- border-radius:11px;
- margin-bottom:19px;
+ display:grid;grid-template-columns:1fr 1fr;
+ background:#0b1018;padding:4px;border-radius:11px;margin-bottom:19px
 }
-
 .auth-tabs button{
- border:0;
- background:none;
- color:var(--muted);
- padding:10px;
- border-radius:8px;
+ border:0;background:none;color:var(--muted);
+ padding:10px;border-radius:8px
 }
-
-.auth-tabs button.active{
- background:#24312f;
- color:var(--accent);
-}
-
+.auth-tabs button.active{background:#24312f;color:var(--accent)}
 .field{margin:13px 0}
 .field label{
- display:block;
- color:#aeb8c8;
- font-size:12px;
- margin-bottom:7px;
+ display:block;color:#aeb8c8;font-size:12px;margin-bottom:7px
 }
-
 .field input{
- width:100%;
- padding:13px 14px;
- border:1px solid var(--border);
- border-radius:10px;
- background:#0b1018;
- color:white;
- outline:none;
+ width:100%;padding:13px 14px;border:1px solid var(--border);
+ border-radius:10px;background:#0b1018;color:white;outline:none
 }
-
 .field input:focus{border-color:var(--accent)}
-
 .primary{
- width:100%;
- border:0;
- background:var(--accent);
- color:#06150f;
- font-weight:800;
- padding:13px;
- border-radius:10px;
- margin-top:10px;
+ width:100%;border:0;background:var(--accent);
+ color:#06150f;font-weight:800;padding:13px;
+ border-radius:10px;margin-top:10px
 }
-
 .auth-error{
- min-height:18px;
- color:#ff8585;
- font-size:12px;
- margin:10px 0 0;
- text-align:center;
+ min-height:18px;color:#ff8585;font-size:12px;
+ margin:10px 0 0;text-align:center
 }
-
 .hint{
- font-size:11px;
- color:var(--muted);
- text-align:center;
- margin-top:17px;
- line-height:1.5;
+ font-size:11px;color:var(--muted);
+ text-align:center;margin-top:17px;line-height:1.5
 }
-
 .modal-backdrop{
- position:fixed;
- inset:0;
- z-index:4;
- background:#0009;
- display:grid;
- place-items:center;
- padding:20px;
+ position:fixed;inset:0;z-index:4;background:#0009;
+ display:grid;place-items:center;padding:20px
 }
-
 .modal{
- width:min(420px,100%);
- background:#121925;
- border:1px solid var(--border);
- border-radius:18px;
- padding:20px;
+ width:min(420px,100%);background:#121925;
+ border:1px solid var(--border);border-radius:18px;padding:20px
 }
-
 .modal-head{
- display:flex;
- justify-content:space-between;
- align-items:center;
- margin-bottom:14px;
+ display:flex;justify-content:space-between;
+ align-items:center;margin-bottom:14px
 }
-
 .modal-head h3{margin:0}
-
 .modal input{
- width:100%;
- background:#0b1018;
- border:1px solid var(--border);
- padding:12px;
- color:white;
- border-radius:10px;
- outline:none;
+ width:100%;background:#0b1018;border:1px solid var(--border);
+ padding:12px;color:white;border-radius:10px;outline:none
 }
-
-.results{
- margin-top:12px;
- max-height:300px;
- overflow:auto;
-}
-
+.results{margin-top:12px;max-height:300px;overflow:auto}
 .user-result{
- display:flex;
- align-items:center;
- gap:11px;
- padding:11px;
- border-radius:10px;
- cursor:pointer;
+ display:flex;align-items:center;gap:11px;
+ padding:11px;border-radius:10px;cursor:pointer
 }
-
 .user-result:hover{background:#202a38}
 .user-result .user-meta{flex:1}
 .user-result small{
- display:block;
- color:var(--muted);
- margin-top:4px;
+ display:block;color:var(--muted);margin-top:4px
 }
-
 .mobile-back{display:none}
 
 /* Context menu */
-#zapContextMenu{
- position:fixed;
- z-index:999999;
- display:none;
- min-width:180px;
- padding:6px;
- background:#151d29;
- border:1px solid #303b4b;
- border-radius:13px;
- box-shadow:0 12px 35px #0009;
- animation:zapMenuIn .12s ease-out;
-}
-
-#zapContextMenu.show{display:block}
-
-#zapContextMenu button{
- display:block;
- width:100%;
- padding:12px 13px;
- border:0;
- border-radius:8px;
- background:transparent;
- color:#eaf2f4;
- text-align:left;
- font-size:13px;
-}
-
-#zapContextMenu button:hover{
- background:#24342f;
- color:var(--accent);
-}
-
 @keyframes zapMenuIn{
  from{opacity:0;transform:scale(.96)}
  to{opacity:1;transform:scale(1)}
 }
+#zapContextMenu{
+ position:fixed;z-index:10000;display:none;
+ min-width:190px;padding:6px;
+ background:#151c27;border:1px solid #303b4b;
+ border-radius:12px;box-shadow:0 12px 40px #0009;
+ animation:zapMenuIn .12s ease-out;
+}
+#zapContextMenu.show{display:block}
+.zap-menu-option{
+ display:block;width:100%;padding:11px 13px;
+ border:0;border-radius:8px;background:transparent;
+ color:#f3f5fa;text-align:left;font-size:13px
+}
+.zap-menu-option:hover{background:#263342;color:#38d9a9}
+.zap-menu-divider{
+ height:1px;background:#303b4b;margin:5px 4px
+}
 
-/* Disable selection only on context-menu targets */
+/* Prevent text selection during a long press */
 .chat,.message{
  -webkit-user-select:none;
  user-select:none;
@@ -600,18 +294,17 @@ button{cursor:pointer}
  .message{max-width:85%}
  .header{padding:0 12px}
  .composer{padding:12px}
+ .push-btn{padding:8px 6px;font-size:10px}
 }
 </style>
 </head>
 
 <body>
-
 <div class="app" id="app">
  <aside class="sidebar">
   <div class="brand">
    <div class="logo">
-    <div class="logo-icon">ϟ</div>
-    Zap<span>Chat</span>
+    <div class="logo-icon">ϟ</div>Zap<span>Chat</span>
    </div>
    <button class="icon-btn" id="newChatBtn" title="New chat">＋</button>
   </div>
@@ -630,6 +323,9 @@ button{cursor:pointer}
     <strong id="myName">My account</strong>
     <small>Signed in</small>
    </div>
+   <button class="push-btn" id="pushBtn" type="button">
+    Enable notifications
+   </button>
    <button class="icon-btn" id="logoutBtn" title="Sign out">↪</button>
   </div>
  </aside>
@@ -648,8 +344,7 @@ button{cursor:pointer}
  <div class="auth-card">
   <div class="auth-brand">
    <div class="logo">
-    <div class="logo-icon">ϟ</div>
-    Zap<span>Chat</span>
+    <div class="logo-icon">ϟ</div>Zap<span>Chat</span>
    </div>
   </div>
 
@@ -674,14 +369,11 @@ button{cursor:pointer}
    <div class="field">
     <label for="password">Password</label>
     <input id="password" type="password"
-     autocomplete="current-password"
-     minlength="8" required
-     placeholder="At least 8 characters">
+     autocomplete="current-password" minlength="8"
+     required placeholder="At least 8 characters">
    </div>
 
-   <button class="primary" id="authSubmit" type="submit">
-    Log in
-   </button>
+   <button class="primary" id="authSubmit" type="submit">Log in</button>
   </form>
 
   <div class="auth-error" id="authError"></div>
@@ -704,7 +396,6 @@ button{cursor:pointer}
 </div>
 
 <script src="/socket.io/socket.io.js"></script>
-
 <script>
 const $ = id => document.getElementById(id);
 
@@ -730,8 +421,7 @@ function formatTime(value){
  );
  if(Number.isNaN(date.getTime()))return "";
  return date.toLocaleTimeString([],{
-  hour:"2-digit",
-  minute:"2-digit"
+  hour:"2-digit",minute:"2-digit"
  });
 }
 
@@ -754,25 +444,112 @@ async function api(url,options={}){
  return data;
 }
 
+/* ---------------------------
+   WEB PUSH NOTIFICATIONS
+---------------------------- */
+
+function urlBase64ToUint8Array(base64String){
+ const padding="=".repeat((4-base64String.length%4)%4);
+ const base64=(base64String+padding)
+  .replace(/-/g,"+")
+  .replace(/_/g,"/");
+ const raw=atob(base64);
+
+ return Uint8Array.from(
+  [...raw].map(char=>char.charCodeAt(0))
+ );
+}
+
+async function registerPushServiceWorker(){
+ if(!("serviceWorker" in navigator))return;
+
+ try{
+  await navigator.serviceWorker.register("/sw.js");
+ }catch(error){
+  console.error("Service worker registration failed:",error);
+ }
+}
+
+async function enablePushNotifications(){
+ const button=$("pushBtn");
+ if(!button)return;
+
+ try{
+  if(
+   !("serviceWorker" in navigator) ||
+   !("PushManager" in window) ||
+   !("Notification" in window)
+  ){
+   throw new Error(
+    "Push notifications are not supported by this browser."
+   );
+  }
+
+  button.disabled=true;
+  button.textContent="Enabling...";
+
+  const permission=await Notification.requestPermission();
+
+  if(permission!=="granted"){
+   throw new Error("Notification permission was not granted.");
+  }
+
+  const registration=await navigator.serviceWorker.ready;
+  const keyData=await api("/api/push/key");
+
+  let subscription=await registration.pushManager.getSubscription();
+
+  if(!subscription){
+   subscription=await registration.pushManager.subscribe({
+    userVisibleOnly:true,
+    applicationServerKey:urlBase64ToUint8Array(keyData.publicKey)
+   });
+  }
+
+  await api("/api/push/subscribe",{
+   method:"POST",
+   body:JSON.stringify({
+    subscription:subscription.toJSON()
+   })
+  });
+
+  button.textContent="Notifications enabled";
+  alert("ZapChat notifications are enabled!");
+
+ }catch(error){
+  console.error("Enable notifications error:",error);
+  alert(error.message || "Could not enable notifications.");
+  button.textContent="Enable notifications";
+ }finally{
+  button.disabled=false;
+ }
+}
+
+$("pushBtn").onclick=enablePushNotifications;
+
+/* ---------------------------
+   LOGIN / REGISTER
+---------------------------- */
+
 function showAuth(mode="login"){
  authMode=mode;
 
  $("loginTab").classList.toggle("active",mode==="login");
  $("registerTab").classList.toggle("active",mode==="register");
 
- $("authTitle").textContent =
-  mode==="login" ? "Welcome back" : "Join ZapChat";
+ $("authTitle").textContent=
+  mode==="login"?"Welcome back":"Join ZapChat";
 
- $("authSubtitle").textContent =
+ $("authSubtitle").textContent=
   mode==="login"
-   ? "Sign in to continue your conversations."
-   : "Create an account and start chatting.";
+   ?"Sign in to continue your conversations."
+   :"Create an account and start chatting.";
 
- $("authSubmit").textContent =
-  mode==="login" ? "Log in" : "Create account";
+ $("authSubmit").textContent=
+  mode==="login"?"Log in":"Create account";
 
- $("password").autocomplete =
-  mode==="login" ? "current-password" : "new-password";
+ $("password").autocomplete=
+  mode==="login"?"current-password":"new-password";
 
  $("authError").textContent="";
 }
@@ -803,13 +580,20 @@ $("authForm").onsubmit=async e=>{
   $("authError").textContent=error.message;
  }finally{
   $("authSubmit").disabled=false;
-  $("authSubmit").textContent =
-   authMode==="login" ? "Log in" : "Create account";
+  $("authSubmit").textContent=
+   authMode==="login"?"Log in":"Create account";
  }
 };
 
+/* ---------------------------
+   APP STARTUP
+---------------------------- */
+
 async function startApp(){
  $("authScreen").hidden=true;
+
+ registerPushServiceWorker();
+
  $("myName").textContent=currentUser.username;
  $("myAvatar").textContent=initials(currentUser.username);
 
@@ -830,6 +614,10 @@ async function loadConversations(){
  }
 }
 
+/* ---------------------------
+   CHAT LIST
+---------------------------- */
+
 function renderChats(){
  const q=$("searchChats").value.trim().toLowerCase();
  const list=$("chatList");
@@ -845,9 +633,9 @@ function renderChats(){
   empty.style.cssText=
    "padding:25px 18px;color:#8993a5;font-size:13px;line-height:1.6";
 
-  empty.textContent=q
-   ? "No matching conversations."
-   : "No chats yet. Press + to find someone.";
+  empty.textContent=
+   q?"No matching conversations.":
+   "No chats yet. Press + to find someone.";
 
   list.append(empty);
   return;
@@ -859,6 +647,7 @@ function renderChats(){
   item.className=
    "chat"+(activeConversationId===c.id?" active":"");
 
+  /* Used by the context menu */
   item.dataset.conversationId=c.id;
   item.dataset.username=c.otherUser.username;
 
@@ -895,6 +684,7 @@ function renderChats(){
 
   const preview=document.createElement("div");
   preview.className="preview";
+
   preview.textContent=
    (c.lastMessageMine?"You: ":"")+
    (c.lastMessage||"Start a conversation");
@@ -909,6 +699,10 @@ function renderChats(){
 }
 
 $("searchChats").oninput=renderChats;
+
+/* ---------------------------
+   SOCKET.IO
+---------------------------- */
 
 function connectSocket(){
  if(socket)socket.disconnect();
@@ -962,9 +756,12 @@ function connectSocket(){
   if(activeConversationId===message.conversationId){
    const box=$("messages");
 
-   if(box && !box.querySelector(
-    '[data-message-id="'+CSS.escape(message.id)+'"]'
-   )){
+   if(
+    box &&
+    !box.querySelector(
+     '[data-message-id="'+CSS.escape(message.id)+'"]'
+    )
+   ){
     appendMessage(message);
     box.scrollTop=box.scrollHeight;
    }
@@ -977,9 +774,13 @@ function updateHeaderPresence(c){
 
  if(status){
   status.textContent=
-   c.otherUser.online ? "● Online" : "Offline";
+   c.otherUser.online?"● Online":"Offline";
  }
 }
+
+/* ---------------------------
+   OPEN CONVERSATION
+---------------------------- */
 
 async function openConversation(id){
  activeConversationId=id;
@@ -999,9 +800,8 @@ async function openConversation(id){
  const back=document.createElement("button");
  back.className="icon-btn mobile-back";
  back.textContent="←";
- back.onclick=()=>{
+ back.onclick=()=>
   $("app").classList.remove("chat-open");
- };
 
  const avatar=document.createElement("div");
  avatar.className="avatar";
@@ -1016,7 +816,7 @@ async function openConversation(id){
  const status=document.createElement("small");
  status.id="chatStatus";
  status.textContent=
-  c.otherUser.online ? "● Online" : "Offline";
+  c.otherUser.online?"● Online":"Offline";
 
  info.append(name,status);
 
@@ -1062,7 +862,6 @@ async function openConversation(id){
   const day=document.createElement("div");
   day.className="day";
   day.textContent="MESSAGES";
-
   messages.append(day);
 
   data.messages.forEach(m=>{
@@ -1086,6 +885,10 @@ async function openConversation(id){
   messages.textContent=error.message;
  }
 }
+
+/* ---------------------------
+   MESSAGES
+---------------------------- */
 
 function appendMessage(message){
  const box=$("messages");
@@ -1136,6 +939,10 @@ function sendMessage(e){
   input.focus();
  });
 }
+
+/* ---------------------------
+   NEW CHAT
+---------------------------- */
 
 $("newChatBtn").onclick=()=>{
  $("newChatModal").hidden=false;
@@ -1245,6 +1052,10 @@ $("userSearch").oninput=()=>{
  },250);
 };
 
+/* ---------------------------
+   LOG OUT
+---------------------------- */
+
 $("logoutBtn").onclick=async()=>{
  try{
   await api("/api/logout",{
@@ -1265,12 +1076,13 @@ $("logoutBtn").onclick=async()=>{
  showAuth("login");
 };
 
-/* =====================================
-   ZAPCHAT CONTEXT MENU
-   Desktop right-click + iPad long-press
-===================================== */
+/* ---------------------------
+   CONTEXT MENUS
+   Desktop right-click
+   iPad / touch long-press
+---------------------------- */
 
-(()=>{
+(function(){
  const menu=document.createElement("div");
  menu.id="zapContextMenu";
  document.body.appendChild(menu);
@@ -1283,32 +1095,38 @@ $("logoutBtn").onclick=async()=>{
 
  function findTarget(element){
   if(!(element instanceof Element))return null;
+
   return element.closest(".message, .chat");
  }
 
  function closeMenu(){
   menu.classList.remove("show");
+  menu.replaceChildren();
  }
 
- async function copyText(text){
-  try{
-   if(navigator.clipboard && window.isSecureContext){
-    await navigator.clipboard.writeText(text);
-    return;
-   }
-  }catch{}
+ function copyText(text){
+  if(navigator.clipboard && window.isSecureContext){
+   navigator.clipboard.writeText(text).catch(()=>{
+    fallbackCopy(text);
+   });
+  }else{
+   fallbackCopy(text);
+  }
+ }
 
+ function fallbackCopy(text){
   const textarea=document.createElement("textarea");
   textarea.value=text;
   textarea.style.position="fixed";
   textarea.style.opacity="0";
+
   document.body.appendChild(textarea);
   textarea.select();
 
   try{
    document.execCommand("copy");
   }catch(error){
-   console.error("Copy failed",error);
+   console.error("Copy failed:",error);
   }
 
   textarea.remove();
@@ -1316,165 +1134,177 @@ $("logoutBtn").onclick=async()=>{
 
  function addOption(label,action){
   const button=document.createElement("button");
+  button.className="zap-menu-option";
   button.type="button";
   button.textContent=label;
 
-  button.addEventListener("click",async e=>{
-   e.stopPropagation();
-
+  button.addEventListener("click",event=>{
+   event.stopPropagation();
    closeMenu();
-
-   try{
-    await action();
-   }catch(error){
-    console.error(error);
-   }
+   action();
   });
 
-  menu.appendChild(button);
+  menu.append(button);
+ }
+
+ function addDivider(){
+  const divider=document.createElement("div");
+  divider.className="zap-menu-divider";
+  menu.append(divider);
  }
 
  function showMenu(element,x,y){
-  if(!element)return;
-
-  menu.replaceChildren();
+  closeMenu();
 
   if(element.classList.contains("message")){
-   const message=element.dataset.messageBody || "";
-   const input=$("messageInput");
+   const body=element.dataset.messageBody ||
+    element.childNodes[0]?.textContent ||
+    "";
 
    addOption("Copy message",()=>{
-    return copyText(message);
+    copyText(body);
    });
 
    addOption("Reply",()=>{
+    const input=$("messageInput");
+
     if(input){
-     input.value="> "+message.replace(/\n/g,"\n> ")+"\n";
+     input.value="> "+body+"\n";
      input.focus();
+     input.setSelectionRange(
+      input.value.length,
+      input.value.length
+     );
     }
    });
 
   }else if(element.classList.contains("chat")){
-   const id=element.dataset.conversationId;
-   const username=element.dataset.username || "";
+   const username=element.dataset.username;
+   const conversationId=element.dataset.conversationId;
 
    addOption("Open chat",()=>{
-    if(id)openConversation(id);
+    if(conversationId){
+     openConversation(conversationId);
+    }
    });
 
    addOption("Copy username",()=>{
-    return copyText(username);
+    copyText(username || "");
    });
   }
 
-  menu.style.left="0px";
-  menu.style.top="0px";
+  if(!menu.children.length)return;
+
   menu.classList.add("show");
 
-  const rect=menu.getBoundingClientRect();
+  const width=menu.offsetWidth;
+  const height=menu.offsetHeight;
 
   const left=Math.max(
    8,
-   Math.min(x,window.innerWidth-rect.width-8)
+   Math.min(x,window.innerWidth-width-8)
   );
 
   const top=Math.max(
    8,
-   Math.min(y,window.innerHeight-rect.height-8)
+   Math.min(y,window.innerHeight-height-8)
   );
 
   menu.style.left=left+"px";
   menu.style.top=top+"px";
  }
 
- function cancelPress(){
-  if(pressTimer){
-   clearTimeout(pressTimer);
-   pressTimer=null;
-  }
- }
+ /* Desktop right-click */
+ document.addEventListener("contextmenu",event=>{
+  const target=findTarget(event.target);
 
- // Desktop right-click
- document.addEventListener("contextmenu",e=>{
-  const element=findTarget(e.target);
-  if(!element)return;
+  if(!target)return;
 
-  e.preventDefault();
-  showMenu(element,e.clientX,e.clientY);
+  event.preventDefault();
+  showMenu(target,event.clientX,event.clientY);
  });
 
- // Touch and stylus long-press
- document.addEventListener("pointerdown",e=>{
-  if(e.pointerType==="mouse")return;
+ /* Touch long-press */
+ document.addEventListener("pointerdown",event=>{
+  if(event.pointerType!=="touch")return;
 
-  const element=findTarget(e.target);
-  if(!element)return;
+  const target=findTarget(event.target);
+  if(!target)return;
 
-  cancelPress();
+  clearTimeout(pressTimer);
 
-  pressedElement=element;
-  startX=e.clientX;
-  startY=e.clientY;
+  pressedElement=target;
+  startX=event.clientX;
+  startY=event.clientY;
 
   pressTimer=setTimeout(()=>{
-   pressTimer=null;
-   suppressClickUntil=Date.now()+900;
-
-   if(navigator.vibrate){
-    navigator.vibrate(25);
-   }
+   if(!pressedElement)return;
 
    showMenu(
     pressedElement,
     startX,
     startY
    );
+
+   suppressClickUntil=Date.now()+700;
+   pressedElement=null;
   },650);
+ },{passive:true});
 
- },true);
-
- // Cancel if the user moves their finger to scroll
- document.addEventListener("pointermove",e=>{
+ document.addEventListener("pointermove",event=>{
   if(!pressTimer)return;
 
-  if(
-   Math.abs(e.clientX-startX)>12 ||
-   Math.abs(e.clientY-startY)>12
-  ){
-   cancelPress();
+  const distance=Math.hypot(
+   event.clientX-startX,
+   event.clientY-startY
+  );
+
+  if(distance>12){
+   clearTimeout(pressTimer);
+   pressTimer=null;
+   pressedElement=null;
   }
- },true);
+ },{passive:true});
 
- document.addEventListener("pointerup",cancelPress,true);
- document.addEventListener("pointercancel",cancelPress,true);
+ function cancelPress(){
+  clearTimeout(pressTimer);
+  pressTimer=null;
+  pressedElement=null;
+ }
 
- // Stop the normal click following a long-press
- document.addEventListener("click",e=>{
+ document.addEventListener("pointerup",cancelPress);
+ document.addEventListener("pointercancel",cancelPress);
+
+ /* Prevent the synthetic click after a long press */
+ document.addEventListener("click",event=>{
   if(Date.now()<suppressClickUntil){
-   e.preventDefault();
-   e.stopImmediatePropagation();
+   event.preventDefault();
+   event.stopPropagation();
    suppressClickUntil=0;
+   return;
+  }
+
+  if(
+   menu.classList.contains("show") &&
+   !menu.contains(event.target)
+  ){
+   closeMenu();
   }
  },true);
 
- // Close when clicking elsewhere
- document.addEventListener("click",e=>{
-  if(!menu.contains(e.target)){
-   closeMenu();
-  }
- });
-
- document.addEventListener("keydown",e=>{
-  if(e.key==="Escape"){
-   closeMenu();
-  }
- });
-
- window.addEventListener("resize",closeMenu);
  document.addEventListener("scroll",closeMenu,true);
 
+ document.addEventListener("keydown",event=>{
+  if(event.key==="Escape"){
+   closeMenu();
+  }
+ });
 })();
- 
+
+/* ---------------------------
+   CHECK LOGIN SESSION
+---------------------------- */
+
 (async()=>{
  try{
   const data=await api("/api/me");
