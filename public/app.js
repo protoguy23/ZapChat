@@ -78,13 +78,70 @@ async function registerPushServiceWorker() {
 
 async function enablePushNotifications() {
   const button = $("pushBtn");
+  if (!button) return;
+
+  button.disabled = true;
+  button.textContent = "Enabling...";
 
   try {
     if (!("serviceWorker" in navigator) ||
         !("PushManager" in window) ||
         !("Notification" in window)) {
-      throw new Error("Push notifications are not supported.");
+      throw new Error("Push is not supported on this device.");
     }
+
+    const permission = await Notification.requestPermission();
+
+    if (permission !== "granted") {
+      throw new Error("Notification permission was not granted.");
+    }
+
+    const registration = await navigator.serviceWorker.register("/sw.js", {
+      scope: "/"
+    });
+
+    await navigator.serviceWorker.ready;
+
+    const keyData = await api("/api/push/key");
+
+    let subscription = await registration.pushManager.getSubscription();
+
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(keyData.publicKey)
+      });
+    }
+
+    const saveResult = await api("/api/push/subscribe", {
+      method: "POST",
+      body: JSON.stringify({
+        subscription: subscription.toJSON()
+      })
+    });
+
+    if (!saveResult.ok) {
+      throw new Error("The server did not confirm the subscription.");
+    }
+
+    const status = await api("/api/push/status");
+
+    if (status.savedSubscriptions < 1) {
+      throw new Error("Subscription was not saved to the database.");
+    }
+
+    button.textContent = "Notifications enabled";
+    alert("Notifications saved successfully!");
+
+  } catch (error) {
+    console.error("ZapChat push setup failed:", error);
+    button.textContent = "Enable notifications";
+    alert("Push setup failed: " + error.message);
+
+  } finally {
+    button.disabled = false;
+  }
+}
 
     button.disabled = true;
     button.textContent = "Enabling...";
