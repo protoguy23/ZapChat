@@ -658,7 +658,7 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
 
 app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
   try {
-    if (!(await isConversationMember(req.params.id, req.user.id)) {
+    if (!(await isConversationMember(req.params.id, req.user.id))) {
       return res.status(404).json({ error: "Conversation not found." });
     }
 
