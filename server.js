@@ -61,9 +61,25 @@ const db = createClient({
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+
+const io = new Server(server, {
+  maxHttpBufferSize: 1e6
+});
 
 const onlineUsers = new Map();
+
+/*
+  Active calls:
+  callId -> {
+    callId,
+    conversationId,
+    callerId,
+    recipientId,
+    accepted
+  }
+*/
+
+const activeCalls = new Map();
 
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
@@ -226,6 +242,62 @@ async function isConversationMember(conversationId, userId) {
   return result.rows.length > 0;
 }
 
+async function getConversationParticipants(conversationId) {
+  const result = await db.execute({
+    sql: `SELECT user1_id, user2_id
+          FROM conversations
+          WHERE id = ?`,
+    args: [conversationId]
+  });
+
+  return result.rows[0] || null;
+}
+
+/* =========================================
+   VOICE CALL HELPERS
+========================================= */
+
+function getCallForUser(userId) {
+  for (const call of activeCalls.values()) {
+    if (
+      call.callerId === userId ||
+      call.recipientId === userId
+    ) {
+      return call;
+    }
+  }
+
+  return null;
+}
+
+function getOtherCallParticipant(call, userId) {
+  return call.callerId === userId
+    ? call.recipientId
+    : call.callerId;
+}
+
+function finishCall(callId, reason = "ended") {
+  const call = activeCalls.get(callId);
+
+  if (!call) return false;
+
+  activeCalls.delete(callId);
+
+  io.to(`user:${call.callerId}`).emit("call:ended", {
+    callId,
+    reason
+  });
+
+  io.to(`user:${call.recipientId}`).emit("call:ended", {
+    callId,
+    reason
+  });
+
+  console.log("Voice call finished:", callId, reason);
+
+  return true;
+}
+
 /* =========================================
    WEB PUSH DELIVERY
 ========================================= */
@@ -268,11 +340,10 @@ async function sendPushToUser(userId) {
 
       } catch (error) {
         console.error("Push delivery error:", {
-  message: error.message,
-  statusCode: error.statusCode,
-  body: error.body,
-  endpoint: error.endpoint
-});
+          message: error.message,
+          statusCode: error.statusCode,
+          body: error.body
+        });
 
         if (error.statusCode === 404 || error.statusCode === 410) {
           await db.execute({
@@ -346,10 +417,7 @@ app.post("/api/push/subscribe", requireAuth, async (req, res) => {
       ]
     });
 
-    console.log(
-      "Push subscription saved for:",
-      req.user.username
-    );
+    console.log("Push subscription saved for:", req.user.username);
 
     res.json({ ok: true });
 
@@ -439,7 +507,8 @@ app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
     app: "ZapChat",
-    pushEnabled
+    pushEnabled,
+    voiceCallsEnabled: true
   });
 });
 
@@ -811,11 +880,15 @@ io.use((socket, next) => {
 });
 
 /* =========================================
-   REAL-TIME CHAT
+   REAL-TIME CHAT AND VOICE CALLS
 ========================================= */
 
 io.on("connection", socket => {
   const userId = socket.user.id;
+
+  // Private room for reaching every connected device
+  // belonging to this user.
+  socket.join(`user:${userId}`);
 
   onlineUsers.set(
     userId,
@@ -826,6 +899,10 @@ io.on("connection", socket => {
     userId,
     online: true
   });
+
+  /* -----------------------------------------
+     JOIN CONVERSATION
+  ----------------------------------------- */
 
   socket.on("join_conversation", async conversationId => {
     try {
@@ -839,6 +916,10 @@ io.on("connection", socket => {
       console.error("Join conversation error:", error);
     }
   });
+
+  /* -----------------------------------------
+     SEND MESSAGE
+  ----------------------------------------- */
 
   socket.on("send_message", async (data, acknowledge) => {
     const ack = typeof acknowledge === "function"
@@ -900,14 +981,8 @@ io.on("connection", socket => {
         message
       );
 
-      const participants = await db.execute({
-        sql: `SELECT user1_id, user2_id
-              FROM conversations
-              WHERE id = ?`,
-        args: [conversationId]
-      });
-
-      const participant = participants.rows[0];
+      const participant =
+        await getConversationParticipants(conversationId);
 
       if (participant) {
         const recipientId =
@@ -933,7 +1008,271 @@ io.on("connection", socket => {
     }
   });
 
+  /* =========================================
+     VOICE CALL — START
+  ========================================= */
+
+  socket.on("call:invite", async (data, acknowledge) => {
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
+    try {
+      const conversationId =
+        String(data?.conversationId || "");
+
+      if (!conversationId) {
+        return ack({
+          ok: false,
+          error: "Missing conversation."
+        });
+      }
+
+      if (!(await isConversationMember(conversationId, userId))) {
+        return ack({
+          ok: false,
+          error: "Conversation not found."
+        });
+      }
+
+      const participants =
+        await getConversationParticipants(conversationId);
+
+      if (!participants) {
+        return ack({
+          ok: false,
+          error: "Conversation not found."
+        });
+      }
+
+      const recipientId =
+        participants.user1_id === userId
+          ? participants.user2_id
+          : participants.user1_id;
+
+      if (!(onlineUsers.get(recipientId) > 0)) {
+        return ack({
+          ok: false,
+          error: "This user is offline."
+        });
+      }
+
+      if (getCallForUser(userId) || getCallForUser(recipientId)) {
+        return ack({
+          ok: false,
+          error: "One of the users is already in a call."
+        });
+      }
+
+      const callId = crypto.randomUUID();
+
+      const call = {
+        callId,
+        conversationId,
+        callerId: userId,
+        recipientId,
+        accepted: false
+      };
+
+      activeCalls.set(callId, call);
+
+      io.to(`user:${recipientId}`).emit("call:incoming", {
+        callId,
+        conversationId,
+        caller: {
+          id: userId,
+          username: socket.user.username
+        }
+      });
+
+      ack({
+        ok: true,
+        callId,
+        recipientId
+      });
+
+      console.log("Voice call invited:", callId);
+
+    } catch (error) {
+      console.error("Call invite error:", error);
+
+      ack({
+        ok: false,
+        error: "Could not start the call."
+      });
+    }
+  });
+
+  /* =========================================
+     VOICE CALL — ACCEPT
+  ========================================= */
+
+  socket.on("call:accept", (data, acknowledge) => {
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
+    const callId = String(data?.callId || "");
+    const call = activeCalls.get(callId);
+
+    if (!call || call.recipientId !== userId) {
+      return ack({
+        ok: false,
+        error: "This call is no longer available."
+      });
+    }
+
+    call.accepted = true;
+
+    io.to(`user:${call.callerId}`).emit("call:accepted", {
+      callId,
+      userId
+    });
+
+    ack({ ok: true });
+
+    console.log("Voice call accepted:", callId);
+  });
+
+  /* =========================================
+     VOICE CALL — DECLINE
+  ========================================= */
+
+  socket.on("call:decline", (data, acknowledge) => {
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
+    const callId = String(data?.callId || "");
+    const call = activeCalls.get(callId);
+
+    if (!call || call.recipientId !== userId) {
+      return ack({
+        ok: false,
+        error: "This call is no longer available."
+      });
+    }
+
+    finishCall(callId, "declined");
+
+    ack({ ok: true });
+  });
+
+  /* =========================================
+     VOICE CALL — BUSY
+  ========================================= */
+
+  socket.on("call:busy", (data, acknowledge) => {
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
+    const callId = String(data?.callId || "");
+    const call = activeCalls.get(callId);
+
+    if (!call || call.recipientId !== userId) {
+      return ack({
+        ok: false,
+        error: "This call is no longer available."
+      });
+    }
+
+    finishCall(callId, "busy");
+
+    ack({ ok: true });
+  });
+
+  /* =========================================
+     VOICE CALL — WEBRTC SIGNALING
+  ========================================= */
+
+  socket.on("call:signal", (data, acknowledge) => {
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
+    const callId = String(data?.callId || "");
+    const signal = data?.signal;
+
+    const call = activeCalls.get(callId);
+
+    if (
+      !call ||
+      !call.accepted ||
+      (call.callerId !== userId &&
+       call.recipientId !== userId)
+    ) {
+      return ack({
+        ok: false,
+        error: "Call is not active."
+      });
+    }
+
+    if (
+      !signal ||
+      !["offer", "answer", "ice"].includes(signal.type)
+    ) {
+      return ack({
+        ok: false,
+        error: "Invalid call signal."
+      });
+    }
+
+    const recipientId =
+      getOtherCallParticipant(call, userId);
+
+    io.to(`user:${recipientId}`).emit("call:signal", {
+      callId,
+      from: userId,
+      signal
+    });
+
+    ack({ ok: true });
+  });
+
+  /* =========================================
+     VOICE CALL — END
+  ========================================= */
+
+  socket.on("call:end", (data, acknowledge) => {
+    const ack = typeof acknowledge === "function"
+      ? acknowledge
+      : () => {};
+
+    const callId = String(data?.callId || "");
+    const call = activeCalls.get(callId);
+
+    if (
+      !call ||
+      (call.callerId !== userId &&
+       call.recipientId !== userId)
+    ) {
+      return ack({
+        ok: false,
+        error: "Call not found."
+      });
+    }
+
+    finishCall(callId, "ended");
+
+    ack({ ok: true });
+  });
+
+  /* -----------------------------------------
+     DISCONNECT
+  ----------------------------------------- */
+
   socket.on("disconnect", () => {
+    // End calls associated with this disconnected user.
+    for (const call of activeCalls.values()) {
+      if (
+        call.callerId === userId ||
+        call.recipientId === userId
+      ) {
+        finishCall(call.callId, "disconnected");
+      }
+    }
+
     const count = Math.max(
       0,
       (onlineUsers.get(userId) || 1) - 1
@@ -982,6 +1321,7 @@ initializeDatabase()
   .then(() => {
     server.listen(PORT, "0.0.0.0", () => {
       console.log(`ZapChat is running on port ${PORT}`);
+      console.log("Voice call signaling is enabled.");
     });
   })
   .catch(error => {
