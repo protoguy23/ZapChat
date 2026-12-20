@@ -154,8 +154,9 @@ main, .main, .chat-area {
 @keyframes zapMenuIn {
   from { opacity: 0; transform: scale(.96); }
   to { opacity: 1; transform: scale(1); }
-.chat,
-.message {
+}
+
+.chat, .message {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -164,11 +165,34 @@ main, .main, .chat-area {
 #zapContextMenu {
   position: fixed;
   z-index: 999999;
+  min-width: 175px;
+  padding: 6px;
+  background: #151d29;
+  border: 1px solid #303b4b;
+  border-radius: 13px;
+  box-shadow: 0 12px 35px #0009;
   display: none;
 }
 
 #zapContextMenu.show {
   display: block;
+}
+
+#zapContextMenu button {
+  display: block;
+  width: 100%;
+  padding: 11px 13px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #eaf2f4;
+  text-align: left;
+  font-size: 13px;
+}
+
+#zapContextMenu button:hover {
+  background: #24342f;
+  color: #38d9a9;
 }
 </style>
 </head>
