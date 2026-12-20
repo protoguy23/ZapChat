@@ -296,6 +296,33 @@ button{cursor:pointer}
  .composer{padding:12px}
  .push-btn{padding:8px 6px;font-size:10px}
 }
+ /* ZapChat scrolling fix */
+.app {
+  height: 100dvh;
+  min-height: 0;
+}
+
+.sidebar,
+.main {
+  min-height: 0;
+}
+
+.chat-list,
+.messages {
+  min-height: 0;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.messages {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.chat-list {
+  flex: 1;
+  overflow-y: auto;
+}
 </style>
 </head>
 
