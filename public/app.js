@@ -1,7 +1,7 @@
 "use strict";
 
 /* =========================================
-   ZAPCHAT — MAIN APP
+   ZAPCHAT — MAIN APP + VOICE CALLS
    ========================================= */
 
 const $ = id => document.getElementById(id);
@@ -13,6 +13,29 @@ let socket = null;
 let authMode = "login";
 let searchTimer = null;
 let pushBusy = false;
+
+/* =========================================
+   VOICE CALL STATE
+   ========================================= */
+
+let activeCall = null;
+let localStream = null;
+let peerConnection = null;
+let remoteAudio = null;
+let pendingCandidates = [];
+let callUi = null;
+let callTimer = null;
+let callStartedAt = null;
+let isMuted = false;
+
+const ICE_SERVERS = [
+  {
+    urls: "stun:stun.l.google.com:19302"
+  },
+  {
+    urls: "stun:stun1.l.google.com:19302"
+  }
+];
 
 /* =========================================
    HELPERS
@@ -58,6 +81,13 @@ async function api(url, options = {}) {
   }
 
   return data;
+}
+
+function makeId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+
+  return "call-" + Date.now() + "-" +
+    Math.random().toString(36).slice(2);
 }
 
 /* =========================================
@@ -200,11 +230,6 @@ async function enablePushNotifications() {
     return;
   }
 
-  /*
-    Request permission immediately.
-    Do not await another operation before this call.
-  */
-
   let permissionPromise = Promise.resolve(
     Notification.permission
   );
@@ -223,7 +248,7 @@ async function enablePushNotifications() {
     if (permission !== "granted") {
       throw new Error(
         "Notification permission is " + permission +
-        ". Check Settings → Notifications → ZapChat."
+        ". Check your device notification settings."
       );
     }
 
@@ -241,11 +266,6 @@ async function enablePushNotifications() {
 
     let subscription =
       await registration.pushManager.getSubscription();
-
-    /*
-      Check whether the existing subscription uses
-      the server's current VAPID public key.
-    */
 
     if (subscription) {
       const existingKey =
@@ -414,10 +434,7 @@ async function loadConversations() {
 
   if (socket) {
     conversations.forEach(conversation => {
-      socket.emit(
-        "join_conversation",
-        conversation.id
-      );
+      socket.emit("join_conversation", conversation.id);
     });
   }
 }
@@ -527,10 +544,7 @@ function connectSocket() {
 
   socket.on("connect", () => {
     conversations.forEach(conversation => {
-      socket.emit(
-        "join_conversation",
-        conversation.id
-      );
+      socket.emit("join_conversation", conversation.id);
     });
   });
 
@@ -591,6 +605,68 @@ function connectSocket() {
       }
     }
   });
+
+  /* Voice call events */
+  socket.on("call:incoming", handleIncomingCall);
+
+  socket.on("call:accepted", async data => {
+    if (!activeCall || data.callId !== activeCall.callId) return;
+
+    activeCall.status = "connecting";
+    updateCallScreen("Connecting...");
+
+    try {
+      await createPeerConnection();
+
+      const offer = await peerConnection.createOffer();
+
+      await peerConnection.setLocalDescription(offer);
+
+      sendCallSignal(peerConnection.localDescription);
+
+    } catch (error) {
+      console.error("Could not start call:", error);
+      alert("Could not start the voice call.");
+      endCall();
+    }
+  });
+
+  socket.on("call:declined", data => {
+    if (!activeCall || data.callId !== activeCall.callId) return;
+
+    showCallMessage("Call declined");
+    finishCallLocally();
+  });
+
+  socket.on("call:ended", data => {
+    if (!activeCall || data.callId !== activeCall.callId) return;
+
+    showCallMessage(
+      data.reason === "disconnected"
+        ? "The other person disconnected"
+        : "Call ended"
+    );
+
+    finishCallLocally();
+  });
+
+  socket.on("call:busy", data => {
+    if (!activeCall || data.callId !== activeCall.callId) return;
+
+    showCallMessage("This person is busy");
+    finishCallLocally();
+  });
+
+  socket.on("call:error", data => {
+    if (activeCall && data.callId &&
+        data.callId !== activeCall.callId) return;
+
+    console.error("Call error:", data.error);
+    showCallMessage(data.error || "Call error");
+    finishCallLocally();
+  });
+
+  socket.on("call:signal", handleCallSignal);
 }
 
 function updateHeaderPresence(conversation) {
@@ -601,6 +677,604 @@ function updateHeaderPresence(conversation) {
       conversation.otherUser.online
         ? "● Online"
         : "Offline";
+  }
+}
+
+/* =========================================
+   VOICE CALL UI
+   ========================================= */
+
+function createCallUI() {
+  if (callUi) return callUi;
+
+  const overlay = document.createElement("div");
+
+  overlay.id = "zapCallOverlay";
+
+  overlay.style.cssText = `
+    position:fixed;
+    inset:0;
+    z-index:99999;
+    display:none;
+    align-items:center;
+    justify-content:center;
+    padding:20px;
+    background:rgba(3,7,12,.88);
+    backdrop-filter:blur(14px);
+    font-family:inherit;
+  `;
+
+  const panel = document.createElement("div");
+
+  panel.style.cssText = `
+    width:min(100%,370px);
+    padding:34px 25px;
+    border:1px solid #293746;
+    border-radius:24px;
+    background:#101720;
+    color:#f4f7fa;
+    text-align:center;
+    box-shadow:0 25px 90px rgba(0,0,0,.5);
+  `;
+
+  const avatar = document.createElement("div");
+  avatar.id = "zapCallAvatar";
+
+  avatar.style.cssText = `
+    width:90px;
+    height:90px;
+    margin:0 auto 20px;
+    display:grid;
+    place-items:center;
+    border-radius:50%;
+    background:#193d35;
+    color:#58e6b5;
+    font-size:34px;
+    font-weight:700;
+    box-shadow:0 0 0 9px rgba(56,217,169,.08);
+  `;
+
+  const name = document.createElement("h2");
+  name.id = "zapCallName";
+  name.style.cssText = "margin:0 0 9px;font-size:23px";
+
+  const status = document.createElement("p");
+  status.id = "zapCallStatus";
+  status.style.cssText =
+    "margin:0 0 28px;color:#9ba9b8;font-size:14px";
+
+  const timer = document.createElement("p");
+  timer.id = "zapCallTimer";
+  timer.style.cssText =
+    "display:none;margin:-15px 0 25px;color:#58e6b5;font-variant-numeric:tabular-nums";
+
+  const controls = document.createElement("div");
+  controls.style.cssText =
+    "display:flex;justify-content:center;gap:13px;flex-wrap:wrap";
+
+  function makeButton(id, text, background) {
+    const button = document.createElement("button");
+    button.id = id;
+    button.type = "button";
+    button.textContent = text;
+    button.style.cssText = `
+      min-width:105px;
+      border:0;
+      border-radius:14px;
+      padding:14px 18px;
+      background:${background};
+      color:white;
+      font-size:14px;
+      font-weight:700;
+      cursor:pointer;
+    `;
+    return button;
+  }
+
+  const accept = makeButton(
+    "zapCallAccept",
+    "Accept",
+    "#20b982"
+  );
+
+  const decline = makeButton(
+    "zapCallDecline",
+    "Decline",
+    "#d94b5b"
+  );
+
+  const mute = makeButton(
+    "zapCallMute",
+    "Mute",
+    "#263543"
+  );
+
+  const hangup = makeButton(
+    "zapCallHangup",
+    "End call",
+    "#d94b5b"
+  );
+
+  accept.onclick = acceptCall;
+  decline.onclick = declineCall;
+  mute.onclick = toggleMute;
+  hangup.onclick = endCall;
+
+  controls.append(accept, decline, mute, hangup);
+
+  panel.append(avatar, name, status, timer, controls);
+  overlay.append(panel);
+  document.body.append(overlay);
+
+  callUi = {
+    overlay,
+    avatar,
+    name,
+    status,
+    timer,
+    accept,
+    decline,
+    mute,
+    hangup
+  };
+
+  return callUi;
+}
+
+function showCallScreen({
+  name,
+  status,
+  incoming = false,
+  connected = false
+}) {
+  const ui = createCallUI();
+
+  ui.overlay.style.display = "flex";
+  ui.name.textContent = name || "ZapChat user";
+  ui.avatar.textContent = initials(name || "?");
+  ui.status.textContent = status;
+
+  ui.accept.style.display = incoming ? "inline-block" : "none";
+  ui.decline.style.display = incoming ? "inline-block" : "none";
+
+  ui.mute.style.display = connected ? "inline-block" : "none";
+  ui.hangup.style.display = incoming ? "none" : "inline-block";
+
+  ui.timer.style.display = connected ? "block" : "none";
+
+  if (!connected) {
+    clearInterval(callTimer);
+    ui.timer.textContent = "";
+  }
+}
+
+function updateCallScreen(status) {
+  if (!callUi || !activeCall) return;
+
+  callUi.status.textContent = status;
+}
+
+function showCallMessage(message) {
+  if (!callUi) return;
+
+  callUi.overlay.style.display = "flex";
+  callUi.status.textContent = message;
+  callUi.accept.style.display = "none";
+  callUi.decline.style.display = "none";
+  callUi.mute.style.display = "none";
+  callUi.hangup.style.display = "none";
+  callUi.timer.style.display = "none";
+
+  setTimeout(() => {
+    if (!activeCall && callUi) {
+      callUi.overlay.style.display = "none";
+    }
+  }, 1800);
+}
+
+function startCallTimer() {
+  clearInterval(callTimer);
+
+  callStartedAt = Date.now();
+
+  if (callUi) {
+    callUi.timer.style.display = "block";
+  }
+
+  callTimer = setInterval(() => {
+    if (!callUi || !callStartedAt) return;
+
+    const seconds = Math.floor(
+      (Date.now() - callStartedAt) / 1000
+    );
+
+    const minutes = Math.floor(seconds / 60);
+    const remainder = seconds % 60;
+
+    callUi.timer.textContent =
+      String(minutes).padStart(2, "0") +
+      ":" +
+      String(remainder).padStart(2, "0");
+  }, 1000);
+}
+
+/* =========================================
+   START OUTGOING CALL
+   ========================================= */
+
+async function startVoiceCall() {
+  if (!activeConversationId || !socket || !socket.connected) {
+    alert("Connect to ZapChat before starting a call.");
+    return;
+  }
+
+  if (activeCall) {
+    alert("You already have an active call.");
+    return;
+  }
+
+  const conversation = conversations.find(
+    item => item.id === activeConversationId
+  );
+
+  if (!conversation) return;
+
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error(
+        "Microphone access is unavailable. Open ZapChat over HTTPS."
+      );
+    }
+
+    localStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      },
+      video: false
+    });
+
+    const callId = makeId();
+
+    activeCall = {
+      callId,
+      conversationId: activeConversationId,
+      peerName: conversation.otherUser.username,
+      role: "caller",
+      status: "ringing"
+    };
+
+    showCallScreen({
+      name: activeCall.peerName,
+      status: "Calling..."
+    });
+
+    socket.emit(
+      "call:invite",
+      {
+        conversationId: activeConversationId,
+        callId
+      },
+      result => {
+        if (!activeCall || activeCall.callId !== callId) return;
+
+        if (!result?.ok) {
+          showCallMessage(
+            result?.error || "Could not start the call."
+          );
+          finishCallLocally();
+        }
+      }
+    );
+
+  } catch (error) {
+    console.error("Start call failed:", error);
+
+    if (localStream) {
+      localStream.getTracks().forEach(track => track.stop());
+      localStream = null;
+    }
+
+    alert(error.message || "Could not access the microphone.");
+  }
+}
+
+/* =========================================
+   INCOMING CALL
+   ========================================= */
+
+function handleIncomingCall(data) {
+  if (!data?.callId || !data?.caller) return;
+
+  if (activeCall) {
+    socket.emit("call:decline", {
+      callId: data.callId
+    });
+    return;
+  }
+
+  activeCall = {
+    callId: data.callId,
+    conversationId: data.conversationId,
+    peerName: data.caller.username || "ZapChat user",
+    role: "receiver",
+    status: "incoming"
+  };
+
+  showCallScreen({
+    name: activeCall.peerName,
+    status: "Incoming voice call...",
+    incoming: true
+  });
+}
+
+async function acceptCall() {
+  if (!activeCall || activeCall.role !== "receiver") return;
+
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Microphone access requires HTTPS.");
+    }
+
+    localStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      },
+      video: false
+    });
+
+    activeCall.status = "connecting";
+
+    showCallScreen({
+      name: activeCall.peerName,
+      status: "Connecting..."
+    });
+
+    await createPeerConnection();
+
+    socket.emit(
+      "call:accept",
+      { callId: activeCall.callId },
+      result => {
+        if (!result?.ok) {
+          showCallMessage(
+            result?.error || "Could not accept the call."
+          );
+          finishCallLocally();
+        }
+      }
+    );
+
+  } catch (error) {
+    console.error("Accept call failed:", error);
+
+    alert(error.message || "Could not access the microphone.");
+
+    declineCall();
+  }
+}
+
+function declineCall() {
+  if (!activeCall) return;
+
+  const callId = activeCall.callId;
+
+  if (socket?.connected) {
+    socket.emit("call:decline", { callId });
+  }
+
+  finishCallLocally();
+}
+
+/* =========================================
+   WEBRTC CONNECTION
+   ========================================= */
+
+function createRemoteAudio() {
+  if (!remoteAudio) {
+    remoteAudio = document.createElement("audio");
+    remoteAudio.autoplay = true;
+    remoteAudio.playsInline = true;
+    remoteAudio.setAttribute("playsinline", "");
+    remoteAudio.style.display = "none";
+    document.body.append(remoteAudio);
+  }
+
+  return remoteAudio;
+}
+
+async function createPeerConnection() {
+  if (peerConnection) return peerConnection;
+
+  if (!localStream) {
+    throw new Error("Microphone is not available.");
+  }
+
+  peerConnection = new RTCPeerConnection({
+    iceServers: ICE_SERVERS
+  });
+
+  localStream.getTracks().forEach(track => {
+    peerConnection.addTrack(track, localStream);
+  });
+
+  peerConnection.ontrack = event => {
+    const audio = createRemoteAudio();
+
+    audio.srcObject = event.streams[0];
+
+    audio.play().catch(error => {
+      console.warn("Audio playback needs user interaction:", error);
+    });
+  };
+
+  peerConnection.onicecandidate = event => {
+    if (event.candidate) {
+      sendCallSignal(event.candidate.toJSON());
+    }
+  };
+
+  peerConnection.onconnectionstatechange = () => {
+    if (!peerConnection || !activeCall) return;
+
+    const state = peerConnection.connectionState;
+
+    if (state === "connected") {
+      activeCall.status = "connected";
+
+      showCallScreen({
+        name: activeCall.peerName,
+        status: "Connected",
+        connected: true
+      });
+
+      startCallTimer();
+    }
+
+    if (state === "failed" || state === "closed") {
+      if (state === "failed") {
+        showCallMessage("Connection failed");
+        finishCallLocally();
+      }
+    }
+
+    if (state === "disconnected") {
+      updateCallScreen("Connection interrupted...");
+    }
+  };
+
+  return peerConnection;
+}
+
+function sendCallSignal(signal) {
+  if (!activeCall || !socket?.connected) return;
+
+  socket.emit("call:signal", {
+    callId: activeCall.callId,
+    signal
+  });
+}
+
+async function handleCallSignal(data) {
+  if (!activeCall || data?.callId !== activeCall.callId) return;
+  if (!data.signal) return;
+
+  try {
+    if (!peerConnection) {
+      await createPeerConnection();
+    }
+
+    const signal = data.signal;
+
+    if (signal.type === "offer" || signal.type === "answer") {
+      await peerConnection.setRemoteDescription(
+        new RTCSessionDescription(signal)
+      );
+
+      for (const candidate of pendingCandidates) {
+        await peerConnection.addIceCandidate(
+          new RTCIceCandidate(candidate)
+        );
+      }
+
+      pendingCandidates = [];
+
+      if (signal.type === "offer") {
+        const answer = await peerConnection.createAnswer();
+
+        await peerConnection.setLocalDescription(answer);
+
+        sendCallSignal(peerConnection.localDescription);
+      }
+
+      return;
+    }
+
+    if (signal.candidate) {
+      if (peerConnection.remoteDescription) {
+        await peerConnection.addIceCandidate(
+          new RTCIceCandidate(signal)
+        );
+      } else {
+        pendingCandidates.push(signal);
+      }
+    }
+
+  } catch (error) {
+    console.error("WebRTC signaling error:", error);
+
+    showCallMessage("Could not establish the call.");
+    finishCallLocally();
+  }
+}
+
+/* =========================================
+   MUTE AND END CALL
+   ========================================= */
+
+function toggleMute() {
+  if (!localStream) return;
+
+  isMuted = !isMuted;
+
+  localStream.getAudioTracks().forEach(track => {
+    track.enabled = !isMuted;
+  });
+
+  if (callUi) {
+    callUi.mute.textContent = isMuted ? "Unmute" : "Mute";
+    callUi.mute.style.background =
+      isMuted ? "#8b6a35" : "#263543";
+  }
+}
+
+function endCall() {
+  if (!activeCall) return;
+
+  const callId = activeCall.callId;
+
+  if (socket?.connected) {
+    socket.emit("call:end", { callId });
+  }
+
+  finishCallLocally();
+}
+
+function finishCallLocally() {
+  clearInterval(callTimer);
+  callTimer = null;
+  callStartedAt = null;
+
+  if (peerConnection) {
+    peerConnection.ontrack = null;
+    peerConnection.onicecandidate = null;
+    peerConnection.onconnectionstatechange = null;
+
+    peerConnection.close();
+    peerConnection = null;
+  }
+
+  if (localStream) {
+    localStream.getTracks().forEach(track => track.stop());
+    localStream = null;
+  }
+
+  if (remoteAudio) {
+    remoteAudio.pause();
+    remoteAudio.srcObject = null;
+  }
+
+  pendingCandidates = [];
+  activeCall = null;
+  isMuted = false;
+
+  if (callUi) {
+    callUi.mute.textContent = "Mute";
+    callUi.mute.style.background = "#263543";
+    callUi.overlay.style.display = "none";
   }
 }
 
@@ -659,6 +1333,28 @@ async function openConversation(id) {
 
   const actions = document.createElement("div");
   actions.className = "header-actions";
+
+  const callButton = document.createElement("button");
+  callButton.className = "icon-btn";
+  callButton.type = "button";
+  callButton.textContent = "☎";
+  callButton.title = "Voice call";
+  callButton.setAttribute("aria-label", "Start voice call");
+
+  callButton.style.cssText = `
+    width:40px;
+    height:40px;
+    border:1px solid #293746;
+    border-radius:12px;
+    background:#17232b;
+    color:#58e6b5;
+    font-size:19px;
+    cursor:pointer;
+  `;
+
+  callButton.onclick = startVoiceCall;
+
+  actions.append(callButton);
 
   header.append(back, avatar, info, actions);
 
@@ -923,6 +1619,10 @@ $("userSearch").oninput = () => {
    ========================================= */
 
 $("logoutBtn").onclick = async () => {
+  if (activeCall) {
+    endCall();
+  }
+
   try {
     await api("/api/logout", {
       method: "POST",
@@ -954,6 +1654,8 @@ $("logoutBtn").onclick = async () => {
    ========================================= */
 
 (async function initializeApp() {
+  createCallUI();
+
   try {
     const data = await api("/api/me");
 
