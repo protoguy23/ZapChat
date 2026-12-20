@@ -319,6 +319,8 @@ function connectSocket(){
   renderChats();
   if(activeConversationId){
    const c=conversations.find(x=>x.id===activeConversationId);
+   item.dataset.conversationId = c.id;
+item.dataset.username = c.otherUser.username;
    if(c)updateHeaderPresence(c);
   }
  });
