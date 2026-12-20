@@ -30,15 +30,20 @@ const pushEnabled = Boolean(
 );
 
 if (pushEnabled) {
+  console.log("VAPID public key length:", process.env.VAPID_PUBLIC_KEY.length);
+  console.log("VAPID private key length:", process.env.VAPID_PRIVATE_KEY.length);
+
   webpush.setVapidDetails(
     process.env.VAPID_SUBJECT,
-    process.env.VAPID_PRIVATE_KEY,
-    process.env.VAPID_SUBJECT
+    process.env.VAPID_PUBLIC_KEY.trim(),
+    process.env.VAPID_PRIVATE_KEY.trim()
   );
+
+  console.log("Web Push is configured.");
+}
   console.log("Web Push is configured.");
 } else {
-  console.log("Web Push is disabled: VAPID keys missing.");
-}
+  console.log("Web Push is disabled: VAPID keys missing")
 
 if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
   console.error("Missing Turso environment variables.");
