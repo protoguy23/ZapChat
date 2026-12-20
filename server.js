@@ -8,10 +8,15 @@ const helmet = require("helmet");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const cookie = require("cookie");
+const crypto = require("crypto");
 const { rateLimit } = require("express-rate-limit");
 const { Server } = require("socket.io");
 const { createClient } = require("@libsql/client");
 const webpush = require("web-push");
+
+/* =========================================
+   CONFIGURATION
+========================================= */
 
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -29,19 +34,25 @@ if (pushEnabled) {
     process.env.VAPID_PUBLIC_KEY,
     process.env.VAPID_PRIVATE_KEY
   );
+
+  console.log("Web Push is configured.");
 } else {
-  console.log("Web push is disabled: VAPID environment variables are not configured.");
+  console.log("Web Push is disabled: VAPID keys missing.");
 }
 
 if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
-  console.error("Missing TURSO_DATABASE_URL or TURSO_AUTH_TOKEN.");
+  console.error("Missing Turso environment variables.");
   process.exit(1);
 }
 
 if (!JWT_SECRET || JWT_SECRET.length < 32) {
-  console.error("JWT_SECRET must be at least 32 characters long.");
+  console.error("JWT_SECRET must be at least 32 characters.");
   process.exit(1);
 }
+
+/* =========================================
+   DATABASE AND SERVER
+========================================= */
 
 const db = createClient({
   url: process.env.TURSO_DATABASE_URL,
@@ -51,6 +62,7 @@ const db = createClient({
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
+
 const onlineUsers = new Map();
 
 app.disable("x-powered-by");
@@ -71,6 +83,10 @@ app.use(helmet({
 app.use(express.json({ limit: "20kb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
+/* =========================================
+   AUTHENTICATION HELPERS
+========================================= */
+
 const authCookieOptions = {
   httpOnly: true,
   secure: isProduction,
@@ -81,14 +97,21 @@ const authCookieOptions = {
 
 function makeToken(user) {
   return jwt.sign(
-    { sub: user.id, username: user.username },
+    {
+      sub: user.id,
+      username: user.username
+    },
     JWT_SECRET,
     { expiresIn: "7d" }
   );
 }
 
 function setAuthCookie(res, user) {
-  res.cookie("zapchat_token", makeToken(user), authCookieOptions);
+  res.cookie(
+    "zapchat_token",
+    makeToken(user),
+    authCookieOptions
+  );
 }
 
 function clearAuthCookie(res) {
@@ -110,7 +133,9 @@ function requireAuth(req, res, next) {
     const token = getTokenFromRequest(req);
 
     if (!token) {
-      return res.status(401).json({ error: "Please sign in." });
+      return res.status(401).json({
+        error: "Please sign in."
+      });
     }
 
     const payload = jwt.verify(token, JWT_SECRET);
@@ -121,6 +146,7 @@ function requireAuth(req, res, next) {
     };
 
     next();
+
   } catch {
     return res.status(401).json({
       error: "Your session expired. Please sign in again."
@@ -136,15 +162,9 @@ function validUsername(value) {
   return /^[a-zA-Z0-9_]{3,20}$/.test(value);
 }
 
-async function isConversationMember(conversationId, userId) {
-  const result = await db.execute({
-    sql: `SELECT id FROM conversations
-          WHERE id = ? AND (user1_id = ? OR user2_id = ?)`,
-    args: [conversationId, userId, userId]
-  });
-
-  return result.rows.length > 0;
-}
+/* =========================================
+   DATABASE INITIALIZATION
+========================================= */
 
 async function initializeDatabase() {
   await db.batch([
@@ -191,78 +211,92 @@ async function initializeDatabase() {
 
   console.log("Turso database is ready.");
 }
+
+/* =========================================
+   CONVERSATION HELPERS
+========================================= */
+
+async function isConversationMember(conversationId, userId) {
+  const result = await db.execute({
+    sql: `SELECT id FROM conversations
+          WHERE id = ? AND (user1_id = ? OR user2_id = ?)`,
+    args: [conversationId, userId, userId]
+  });
+
+  return result.rows.length > 0;
+}
+
+/* =========================================
+   WEB PUSH DELIVERY
+========================================= */
+
 async function sendPushToUser(userId) {
   if (!pushEnabled) {
-    console.log("PUSH TEST: VAPID is disabled.");
+    console.log("Push disabled: VAPID keys missing.");
     return 0;
   }
 
-  const result = await db.execute({
-    sql: "SELECT endpoint, subscription_json FROM push_subscriptions WHERE user_id = ?",
-    args: [userId]
-  });
+  try {
+    const result = await db.execute({
+      sql: `SELECT endpoint, subscription_json
+            FROM push_subscriptions
+            WHERE user_id = ?`,
+      args: [userId]
+    });
 
-  console.log("PUSH TEST: subscriptions found:", result.rows.length);
+    console.log(
+      "Push subscriptions found:",
+      result.rows.length
+    );
 
-  let sent = 0;
+    let sent = 0;
 
-  for (const row of result.rows) {
-    try {
-      await webpush.sendNotification(
-        JSON.parse(row.subscription_json),
-        JSON.stringify({
-          title: "ZapChat test",
-          body: "Your push notifications are working!",
-          url: "/"
-        })
-      );
-
-      sent++;
-      console.log("PUSH TEST: notification sent successfully.");
-
-    } catch (error) {
-      console.error("PUSH TEST: delivery failed:", error);
-
-      if (error.statusCode === 404 || error.statusCode === 410) {
-        await db.execute({
-          sql: "DELETE FROM push_subscriptions WHERE endpoint = ?",
-          args: [row.endpoint]
-        });
-      }
-    }
-  }
-
-  return sent;
-}
-
-    await Promise.all(result.rows.map(async row => {
+    for (const row of result.rows) {
       try {
         await webpush.sendNotification(
           JSON.parse(row.subscription_json),
-          payload
+          JSON.stringify({
+            title: "ZapChat",
+            body: "You received a new message!",
+            url: "/"
+          })
         );
+
+        sent++;
+
+        console.log("Push notification sent successfully.");
+
       } catch (error) {
+        console.error("Push delivery error:", error);
+
         if (error.statusCode === 404 || error.statusCode === 410) {
           await db.execute({
-            sql: "DELETE FROM push_subscriptions WHERE endpoint = ?",
+            sql: `DELETE FROM push_subscriptions
+                  WHERE endpoint = ?`,
             args: [row.endpoint]
           });
-        } else {
-          console.error("Push delivery error:", error.message || error);
+
+          console.log("Expired push subscription removed.");
         }
       }
-    }));
+    }
+
+    return sent;
+
   } catch (error) {
-    console.error("Push lookup error:", error.message || error);
+    console.error("Push lookup error:", error);
+    return 0;
   }
 }
 
-// PUSH NOTIFICATIONS
+/* =========================================
+   PUSH ROUTES
+========================================= */
 
 app.get("/api/push/key", requireAuth, (_req, res) => {
   if (!pushEnabled) {
     return res.status(503).json({
-      error: "Push notifications are not configured on this server."
+      error: "Push notifications are not configured."
     });
   }
 
@@ -272,48 +306,13 @@ app.get("/api/push/key", requireAuth, (_req, res) => {
 });
 
 app.post("/api/push/subscribe", requireAuth, async (req, res) => {
-  if (!pushEnabled) {
-    return res.status(503).json({
-      error: "Push notifications are not configured on this server."
-    });
-    
-app.get("/api/push/status", requireAuth, async (req, res) => {
   try {
-    const result = await db.execute({
-      sql: "SELECT COUNT(*) AS total FROM push_subscriptions WHERE user_id = ?",
-      args: [req.user.id]
-    });
+    if (!pushEnabled) {
+      return res.status(503).json({
+        error: "Push notifications are not configured."
+      });
+    }
 
-    res.json({
-      pushEnabled,
-      savedSubscriptions: Number(result.rows[0].total)
-    });
-  } catch (error) {
-    console.error("Push status error:", error);
-    res.status(500).json({
-      error: "Could not check saved subscriptions."
-    });
-  }
-});
-
-  }
-app.get("/api/push/status", requireAuth, async (req, res) => {
-  try {
-    const result = await db.execute({
-      sql: "SELECT COUNT(*) AS total FROM push_subscriptions WHERE user_id = ?",
-      args: [req.user.id]
-    });
-
-    res.json({
-      pushEnabled,
-      savedSubscriptions: Number(result.rows[0].total)
-    });
-  } catch (error) {
-    console.error("Push status error:", error);
-    res.status(500).json({ error: "Could not check push status." });
-  }
-});
-  try {
     const subscription = req.body?.subscription;
 
     if (
@@ -342,12 +341,60 @@ app.get("/api/push/status", requireAuth, async (req, res) => {
       ]
     });
 
+    console.log(
+      "Push subscription saved for:",
+      req.user.username
+    );
+
     res.json({ ok: true });
+
   } catch (error) {
     console.error("Push subscription error:", error);
 
     res.status(500).json({
       error: "Could not enable notifications."
+    });
+  }
+});
+
+app.get("/api/push/status", requireAuth, async (req, res) => {
+  try {
+    const result = await db.execute({
+      sql: `SELECT COUNT(*) AS total
+            FROM push_subscriptions
+            WHERE user_id = ?`,
+      args: [req.user.id]
+    });
+
+    res.json({
+      pushEnabled,
+      savedSubscriptions: Number(result.rows[0].total)
+    });
+
+  } catch (error) {
+    console.error("Push status error:", error);
+
+    res.status(500).json({
+      error: "Could not check push status."
+    });
+  }
+});
+
+app.post("/api/push/test", requireAuth, async (req, res) => {
+  try {
+    const sent = await sendPushToUser(req.user.id);
+
+    res.json({
+      ok: true,
+      sent,
+      message: "Push test completed."
+    });
+
+  } catch (error) {
+    console.error("Push test error:", error);
+
+    res.status(500).json({
+      error: "Push test failed."
     });
   }
 });
@@ -369,6 +416,7 @@ app.post("/api/push/unsubscribe", requireAuth, async (req, res) => {
     });
 
     res.json({ ok: true });
+
   } catch (error) {
     console.error("Push unsubscribe error:", error);
 
@@ -378,6 +426,10 @@ app.post("/api/push/unsubscribe", requireAuth, async (req, res) => {
   }
 });
 
+/* =========================================
+   HEALTH CHECK
+========================================= */
+
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
@@ -386,7 +438,9 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
-// AUTHENTICATION
+/* =========================================
+   AUTHENTICATION ROUTES
+========================================= */
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -426,7 +480,7 @@ app.post("/api/register", authLimiter, async (req, res) => {
       });
     }
 
-    const id = require("crypto").randomUUID();
+    const id = crypto.randomUUID();
     const passwordHash = await bcrypt.hash(password, 12);
 
     await db.execute({
@@ -438,7 +492,9 @@ app.post("/api/register", authLimiter, async (req, res) => {
     const user = { id, username };
 
     setAuthCookie(res, user);
+
     res.status(201).json({ user });
+
   } catch (error) {
     if (String(error.message).toLowerCase().includes("unique")) {
       return res.status(409).json({
@@ -461,7 +517,8 @@ app.post("/api/login", authLimiter, async (req, res) => {
 
     const result = await db.execute({
       sql: `SELECT id, username, password_hash
-            FROM users WHERE username = ? COLLATE NOCASE`,
+            FROM users
+            WHERE username = ? COLLATE NOCASE`,
       args: [username]
     });
 
@@ -479,7 +536,9 @@ app.post("/api/login", authLimiter, async (req, res) => {
     };
 
     setAuthCookie(res, user);
+
     res.json({ user });
+
   } catch (error) {
     console.error("Login error:", error);
 
@@ -498,7 +557,9 @@ app.get("/api/me", requireAuth, (req, res) => {
   res.json({ user: req.user });
 });
 
-// USER SEARCH
+/* =========================================
+   USER SEARCH
+========================================= */
 
 app.get("/api/users", requireAuth, async (req, res) => {
   try {
@@ -512,10 +573,12 @@ app.get("/api/users", requireAuth, async (req, res) => {
     }
 
     const result = await db.execute({
-      sql: `SELECT id, username FROM users
+      sql: `SELECT id, username
+            FROM users
             WHERE username LIKE ? COLLATE NOCASE
             AND id <> ?
-            ORDER BY username LIMIT 20`,
+            ORDER BY username
+            LIMIT 20`,
       args: [`%${q}%`, req.user.id]
     });
 
@@ -526,6 +589,7 @@ app.get("/api/users", requireAuth, async (req, res) => {
         online: (onlineUsers.get(row.id) || 0) > 0
       }))
     });
+
   } catch (error) {
     console.error("User search error:", error);
 
@@ -535,7 +599,9 @@ app.get("/api/users", requireAuth, async (req, res) => {
   }
 });
 
-// CONVERSATIONS
+/* =========================================
+   CONVERSATIONS
+========================================= */
 
 app.get("/api/conversations", requireAuth, async (req, res) => {
   try {
@@ -565,7 +631,8 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
         sql: `SELECT body, sender_id, created_at
               FROM messages
               WHERE conversation_id = ?
-              ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+              ORDER BY created_at DESC, rowid DESC
+              LIMIT 1`,
         args: [row.id]
       });
 
@@ -587,6 +654,7 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
     }
 
     res.json({ conversations });
+
   } catch (error) {
     console.error("Conversation list error:", error);
 
@@ -629,8 +697,9 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
 
     if (found.rows.length) {
       id = found.rows[0].id;
+
     } else {
-      id = require("crypto").randomUUID();
+      id = crypto.randomUUID();
 
       await db.execute({
         sql: `INSERT OR IGNORE INTO conversations
@@ -657,6 +726,7 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
         }
       }
     });
+
   } catch (error) {
     console.error("Create conversation error:", error);
 
@@ -666,7 +736,9 @@ app.post("/api/conversations/:userId", requireAuth, async (req, res) => {
   }
 });
 
-// MESSAGE HISTORY
+/* =========================================
+   MESSAGE HISTORY
+========================================= */
 
 app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
   try {
@@ -680,7 +752,8 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
       sql: `SELECT id, sender_id, body, created_at
             FROM messages
             WHERE conversation_id = ?
-            ORDER BY created_at DESC, rowid DESC LIMIT 100`,
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT 100`,
       args: [req.params.id]
     });
 
@@ -692,6 +765,7 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
     }));
 
     res.json({ messages });
+
   } catch (error) {
     console.error("Message history error:", error);
 
@@ -701,7 +775,9 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
   }
 });
 
-// SOCKET.IO AUTHENTICATION
+/* =========================================
+   SOCKET.IO AUTHENTICATION
+========================================= */
 
 io.use((socket, next) => {
   try {
@@ -723,12 +799,15 @@ io.use((socket, next) => {
     };
 
     next();
+
   } catch {
     next(new Error("Not signed in"));
   }
 });
 
-// REAL-TIME CHAT
+/* =========================================
+   REAL-TIME CHAT
+========================================= */
 
 io.on("connection", socket => {
   const userId = socket.user.id;
@@ -750,6 +829,7 @@ io.on("connection", socket => {
       if (await isConversationMember(conversationId, userId)) {
         socket.join(`conversation:${conversationId}`);
       }
+
     } catch (error) {
       console.error("Join conversation error:", error);
     }
@@ -785,7 +865,7 @@ io.on("connection", socket => {
         });
       }
 
-      const id = require("crypto").randomUUID();
+      const id = crypto.randomUUID();
       const createdAt = new Date().toISOString();
 
       await db.execute({
@@ -817,16 +897,18 @@ io.on("connection", socket => {
 
       const participants = await db.execute({
         sql: `SELECT user1_id, user2_id
-              FROM conversations WHERE id = ?`,
+              FROM conversations
+              WHERE id = ?`,
         args: [conversationId]
       });
 
       const participant = participants.rows[0];
 
       if (participant) {
-        const recipientId = participant.user1_id === userId
-          ? participant.user2_id
-          : participant.user1_id;
+        const recipientId =
+          participant.user1_id === userId
+            ? participant.user2_id
+            : participant.user1_id;
 
         void sendPushToUser(recipientId);
       }
@@ -835,6 +917,7 @@ io.on("connection", socket => {
         ok: true,
         message
       });
+
     } catch (error) {
       console.error("Send message error:", error);
 
@@ -864,7 +947,9 @@ io.on("connection", socket => {
   });
 });
 
-// SERVE THE APP
+/* =========================================
+   SERVE THE APP
+========================================= */
 
 app.get("*", (req, res, next) => {
   if (req.path.startsWith("/api/")) {
@@ -884,7 +969,9 @@ app.use((err, _req, res, _next) => {
   });
 });
 
-// START SERVER
+/* =========================================
+   START SERVER
+========================================= */
 
 initializeDatabase()
   .then(() => {
