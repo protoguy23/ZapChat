@@ -82,103 +82,30 @@ async function registerPushServiceWorker() {
   return registration;
 }
 
-async function enablePushNotifications() {
-  const button = $("pushBtn");
+async function updatePushButton() {
+  const btn = document.getElementById("pushBtn");
+  if (!btn) return;
 
-  if (!button) return;
-
-  button.disabled = true;
-  button.textContent = "Enabling...";
-
-  try {
-    if (
-      !("serviceWorker" in navigator) ||
-      !("PushManager" in window) ||
-      !("Notification" in window)
-    ) {
-      throw new Error("Push notifications are not supported on this device.");
-    }
-
-    if (!currentUser) {
-      throw new Error("Please log in first.");
-    }
-
-    // Ask for notification permission.
-    const permission = await Notification.requestPermission();
-
-    if (permission !== "granted") {
-      throw new Error("Notification permission was not granted.");
-    }
-
-    // Register the service worker.
-    const registration = await registerPushServiceWorker();
-
-    // Get the VAPID public key from the server.
-    const keyData = await api("/api/push/key");
-
-    if (!keyData.publicKey) {
-      throw new Error("The server did not provide a VAPID public key.");
-    }
-
-    // Reuse an existing subscription if one exists.
-    let subscription = await registration.pushManager.getSubscription();
-
-    if (!subscription) {
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(keyData.publicKey)
-      });
-    }
-
-    // Save the subscription to the logged-in user's account.
-    const saveResult = await api("/api/push/subscribe", {
-      method: "POST",
-      body: JSON.stringify({
-        subscription: subscription.toJSON()
-      })
-    });
-
-    if (saveResult.ok !== true) {
-      throw new Error("The server did not confirm saving the subscription.");
-    }
-
-    // Verify that the subscription exists in the database.
-    const status = await api("/api/push/status");
-
-    if (typeof status.savedSubscriptions !== "number") {
-      throw new Error(
-        "The server did not return the subscription count. Check /api/push/status."
-      );
-    }
-
-    if (status.savedSubscriptions < 1) {
-      throw new Error(
-        "The subscription was not saved to Turso. Please try again."
-      );
-    }
-
-    button.textContent = "Notifications enabled";
-
-    alert(
-      "ZapChat notifications are enabled and the subscription was saved!"
-    );
-
-  } catch (error) {
-    console.error("ZapChat push setup failed:", error);
-
-    button.textContent = "Enable notifications";
-
-    alert("Push setup failed: " + error.message);
-
-  } finally {
-    button.disabled = false;
+  if (!("Notification" in window) || !("serviceWorker" in navigator)) {
+    btn.textContent = "Notifications unavailable";
+    btn.disabled = true;
+    return;
   }
-}
 
-if ($("pushBtn")) {
-  $("pushBtn").addEventListener("click", enablePushNotifications);
-}
+  const registration = await navigator.serviceWorker.getRegistration();
+  const subscription = registration
+    ? await registration.pushManager.getSubscription()
+    : null;
 
+  const enabled =
+    Notification.permission === "granted" && !!subscription;
+
+  btn.textContent = enabled
+    ? "Notifications enabled"
+    : "Enable notifications";
+
+  btn.classList.toggle("enabled", enabled);
+}
 /* =========================
    AUTHENTICATION
 ========================= */
