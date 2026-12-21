@@ -1,4 +1,13 @@
-    await db.execute({
+app.post("/api/push/subscribe", requireAuth, async (req, res) => {
+  try {
+    const subscription = req.body;
+
+    if (!subscription?.endpoint || !subscription?.keys) {
+      return res.status(400).json({
+        error: "Invalid push subscription."
+      });
+    }
+await db.execute({
       sql: `INSERT INTO push_subscriptions
             (endpoint, user_id, subscription_json)
             VALUES (?, ?, ?)
