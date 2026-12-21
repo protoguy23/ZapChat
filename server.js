@@ -1,3 +1,17 @@
+function requireAuth(req, res, next) {
+  const token = req.cookies?.zapchat_token;
+
+  if (!token) {
+    return res.status(401).json({ error: "Not signed in." });
+  }
+
+  try {
+    req.user = jwt.verify(token, JWT_SECRET);
+    next();
+  } catch (error) {
+    return res.status(401).json({ error: "Invalid session." });
+  }
+}
 const express = require("express");
 const app = express();
 app.post("/api/push/subscribe", requireAuth, async (req, res) => {
