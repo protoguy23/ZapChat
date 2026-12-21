@@ -1,3 +1,5 @@
+const express = require("express");
+const app = express();
 app.post("/api/push/subscribe", requireAuth, async (req, res) => {
   try {
     const subscription = req.body;
