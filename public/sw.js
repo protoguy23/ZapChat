@@ -1,4 +1,3 @@
-
 self.addEventListener("push", function (event) {
   let data = {};
 
@@ -9,18 +8,22 @@ self.addEventListener("push", function (event) {
   } catch (error) {
     data = {
       title: "ZapChat",
-      body: event.data ? event.data.text() : "You received a new message!"
+      body: event.data
+        ? event.data.text()
+        : "You received a new message!"
     };
   }
 
   const title = data.title || "ZapChat";
+  const isCall = String(data.tag || "").startsWith("zapchat-call-");
 
   const options = {
     body: data.body || "You received a new message!",
     tag: data.tag || "zapchat-message",
     renotify: true,
     data: {
-      url: data.url || "/"
+      url: data.url || "/",
+      call: isCall
     }
   };
 
