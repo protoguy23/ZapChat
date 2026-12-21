@@ -87,8 +87,9 @@ function makeId() {
     Math.random().toString(36).slice(2);
 }
 
+
 /* =========================================
-   WEB PUSH
+   WEB PUSH — VAPID KEY AUTO-SYNC FIX
 ========================================= */
 
 function urlBase64ToUint8Array(base64String) {
@@ -117,6 +118,96 @@ async function registerPushServiceWorker() {
   });
 
   return navigator.serviceWorker.ready;
+}
+
+async function getServerPushKey() {
+  const data = await api("/api/push/key");
+
+  if (!data.publicKey) {
+    throw new Error("The server did not provide a VAPID key.");
+  }
+
+  return urlBase64ToUint8Array(data.publicKey);
+}
+
+function pushKeysMatch(subscription, expectedKey) {
+  const existingKey =
+    subscription?.options?.applicationServerKey;
+
+  if (!existingKey) return false;
+
+  const existing = new Uint8Array(existingKey);
+
+  return (
+    existing.length === expectedKey.length &&
+    expectedKey.every(
+      (byte, index) => byte === existing[index]
+    )
+  );
+}
+
+async function savePushSubscription(subscription) {
+  if (!subscription) {
+    throw new Error("No push subscription was found.");
+  }
+
+  await api("/api/push/subscribe", {
+    method: "POST",
+    body: JSON.stringify({
+      subscription: subscription.toJSON()
+    })
+  });
+}
+
+/*
+  Checks the current subscription against the server's
+  VAPID public key. Replaces outdated subscriptions.
+*/
+
+async function ensureCorrectPushSubscription(registration) {
+  const expectedKey = await getServerPushKey();
+
+  let subscription =
+    await registration.pushManager.getSubscription();
+
+  if (
+    subscription &&
+    !pushKeysMatch(subscription, expectedKey)
+  ) {
+    console.log("Old VAPID subscription detected.");
+
+    // Remove the old endpoint from the server database.
+    try {
+      await api("/api/push/unsubscribe", {
+        method: "POST",
+        body: JSON.stringify({
+          endpoint: subscription.endpoint
+        })
+      });
+    } catch (error) {
+      console.warn("Could not remove old subscription:", error);
+    }
+
+    await subscription.unsubscribe();
+
+    subscription = null;
+  }
+
+  if (!subscription) {
+    console.log("Creating a new push subscription.");
+
+    subscription =
+      await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: expectedKey
+      });
+  }
+
+  await savePushSubscription(subscription);
+
+  console.log("Correct push subscription saved.");
+
+  return subscription;
 }
 
 async function updatePushButton() {
@@ -164,18 +255,11 @@ async function updatePushButton() {
   button.disabled = false;
 }
 
-async function savePushSubscription(subscription) {
-  if (!subscription) {
-    throw new Error("No push subscription was found.");
-  }
-
-  await api("/api/push/subscribe", {
-    method: "POST",
-    body: JSON.stringify({
-      subscription: subscription.toJSON()
-    })
-  });
-}
+/*
+  IMPORTANT:
+  Also checks and repairs old subscriptions whenever
+  the user opens ZapChat.
+*/
 
 async function syncExistingPushSubscription() {
   if (
@@ -188,13 +272,11 @@ async function syncExistingPushSubscription() {
   }
 
   try {
-    const registration = await registerPushServiceWorker();
-    const subscription =
-      await registration.pushManager.getSubscription();
+    const registration =
+      await registerPushServiceWorker();
 
-    if (subscription) {
-      await savePushSubscription(subscription);
-    }
+    await ensureCorrectPushSubscription(registration);
+
   } catch (error) {
     console.error("Push subscription sync failed:", error);
   }
@@ -238,50 +320,21 @@ async function enablePushNotifications() {
       );
     }
 
-    const registration = await registerPushServiceWorker();
-    const keyData = await api("/api/push/key");
+    const registration =
+      await registerPushServiceWorker();
 
-    if (!keyData.publicKey) {
-      throw new Error("The server did not provide a push key.");
-    }
-
-    const expectedKey =
-      urlBase64ToUint8Array(keyData.publicKey);
-
-    let subscription =
-      await registration.pushManager.getSubscription();
-
-    if (subscription) {
-      const existingKey =
-        subscription.options.applicationServerKey;
-
-      const keysMatch =
-        existingKey &&
-        expectedKey.length === existingKey.byteLength &&
-        expectedKey.every(
-          (byte, index) => byte === existingKey[index]
-        );
-
-      if (!keysMatch) {
-        await subscription.unsubscribe();
-        subscription = null;
-      }
-    }
-
-    if (!subscription) {
-      subscription =
-        await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: expectedKey
-        });
-    }
-
-    await savePushSubscription(subscription);
+    await ensureCorrectPushSubscription(registration);
 
     alert("ZapChat notifications are enabled!");
+
   } catch (error) {
     console.error("Enable notifications error:", error);
-    alert(error.message || "Could not enable notifications.");
+
+    alert(
+      error.message ||
+      "Could not enable notifications."
+    );
+
   } finally {
     pushBusy = false;
     await updatePushButton();
