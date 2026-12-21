@@ -2,7 +2,8 @@
 "use strict";
 
 /* =========================================
-   ZAPCHAT — MAIN APP + VOICE CALLS + RINGTONE
+   ZAPCHAT — MAIN APP + WELCOME SCREEN
+   + VOICE CALLS + RINGTONE + PUSH
 ========================================= */
 
 const $ = id => document.getElementById(id);
@@ -15,10 +16,6 @@ let authMode = "login";
 let searchTimer = null;
 let pushBusy = false;
 
-/* =========================================
-   VOICE CALL STATE
-========================================= */
-
 let activeCall = null;
 let localStream = null;
 let peerConnection = null;
@@ -30,9 +27,9 @@ let callStartedAt = null;
 let isMuted = false;
 let callMessageTimer = null;
 
-/* RINGTONE STATE */
 let ringtoneContext = null;
 let ringtoneInterval = null;
+let welcomeScreen = null;
 
 const ICE_SERVERS = [
   { urls: "stun:stun.l.google.com:19302" },
@@ -93,6 +90,173 @@ function makeId() {
 }
 
 /* =========================================
+   WELCOME SCREEN
+========================================= */
+
+function createWelcomeScreen() {
+  if (welcomeScreen) return welcomeScreen;
+
+  const screen = document.createElement("div");
+  screen.id = "zapWelcomeScreen";
+
+  screen.style.cssText = `
+    position:fixed;
+    inset:0;
+    z-index:90000;
+    display:none;
+    align-items:center;
+    justify-content:center;
+    padding:24px;
+    background:
+      radial-gradient(ellipse at top, #173c32 0%, transparent 55%),
+      #080d12;
+    font-family:inherit;
+    color:#f4f7fa;
+  `;
+
+  const panel = document.createElement("div");
+
+  panel.style.cssText = `
+    width:min(100%,430px);
+    padding:45px 30px;
+    text-align:center;
+    border:1px solid #263d37;
+    border-radius:25px;
+    background:linear-gradient(145deg,#14231f,#101720);
+    box-shadow:0 25px 90px rgba(0,0,0,.45);
+    animation:zapWelcomeAppear .45s ease both;
+  `;
+
+  const style = document.createElement("style");
+  style.textContent = `
+    @keyframes zapWelcomeAppear {
+      from { opacity:0; transform:translateY(18px) scale(.98); }
+      to { opacity:1; transform:translateY(0) scale(1); }
+    }
+
+    #zapWelcomeEnter:hover {
+      filter:brightness(1.12);
+      transform:translateY(-2px);
+    }
+
+    #zapWelcomeEnter:active {
+      transform:scale(.98);
+    }
+  `;
+  document.head.append(style);
+
+  const logo = document.createElement("div");
+  logo.textContent = "⚡";
+  logo.style.cssText = `
+    width:76px;
+    height:76px;
+    margin:0 auto 20px;
+    display:grid;
+    place-items:center;
+    border-radius:23px;
+    background:#193d35;
+    color:#58e6b5;
+    font-size:39px;
+    box-shadow:0 0 35px rgba(32,201,120,.12);
+  `;
+
+  const title = document.createElement("h1");
+  title.textContent = "Welcome to ZapChat";
+  title.style.cssText = `
+    margin:0 0 10px;
+    font-size:28px;
+    letter-spacing:-.7px;
+  `;
+
+  const subtitle = document.createElement("p");
+  subtitle.id = "zapWelcomeSubtitle";
+  subtitle.textContent = "You're logged in and ready to chat.";
+  subtitle.style.cssText = `
+    margin:0 0 30px;
+    color:#9ba9b8;
+    font-size:14px;
+    line-height:1.6;
+  `;
+
+  const enter = document.createElement("button");
+  enter.id = "zapWelcomeEnter";
+  enter.type = "button";
+  enter.textContent = "Enter ZapChat →";
+
+  enter.style.cssText = `
+    width:100%;
+    border:0;
+    border-radius:14px;
+    padding:16px 20px;
+    background:#20c878;
+    color:#07180f;
+    font-size:15px;
+    font-weight:800;
+    cursor:pointer;
+    transition:transform .2s,filter .2s;
+  `;
+
+  enter.onclick = enterZapChat;
+
+  const footer = document.createElement("p");
+  footer.textContent = "Your conversations are waiting.";
+  footer.style.cssText = `
+    margin:22px 0 0;
+    color:#65766f;
+    font-size:12px;
+  `;
+
+  panel.append(logo, title, subtitle, enter, footer);
+  screen.append(panel);
+  document.body.append(screen);
+
+  welcomeScreen = screen;
+  return screen;
+}
+
+function showWelcomeScreen() {
+  const screen = createWelcomeScreen();
+
+  const subtitle = $("zapWelcomeSubtitle");
+
+  if (subtitle && currentUser) {
+    subtitle.textContent =
+      "Welcome back, " + currentUser.username +
+      ". You're logged in and ready to chat.";
+  }
+
+  $("authScreen").hidden = true;
+
+  const app = $("app");
+  if (app) app.hidden = true;
+
+  screen.style.display = "flex";
+}
+
+function enterZapChat() {
+  if (!currentUser) return;
+
+  if (welcomeScreen) {
+    welcomeScreen.style.display = "none";
+  }
+
+  const app = $("app");
+
+  if (app) {
+    app.hidden = false;
+    app.classList.remove("chat-open");
+  }
+
+  renderChats();
+}
+
+function hideWelcomeScreen() {
+  if (welcomeScreen) {
+    welcomeScreen.style.display = "none";
+  }
+}
+
+/* =========================================
    ZAPCHAT CUSTOM RINGTONE
 ========================================= */
 
@@ -120,14 +284,8 @@ function playZapChatRingtone() {
 
       gain.gain.setValueAtTime(0, start);
       gain.gain.linearRampToValueAtTime(volume, start + 0.035);
-      gain.gain.setValueAtTime(
-        volume,
-        start + duration - 0.04
-      );
-      gain.gain.linearRampToValueAtTime(
-        0,
-        start + duration
-      );
+      gain.gain.setValueAtTime(volume, start + duration - 0.04);
+      gain.gain.linearRampToValueAtTime(0, start + duration);
 
       oscillator.connect(gain);
       gain.connect(ctx.destination);
@@ -141,7 +299,6 @@ function playZapChatRingtone() {
 
       const now = ctx.currentTime;
 
-      // Original ZapChat electronic ringtone
       tone(880, now, 0.20);
       tone(1175, now + 0.24, 0.20);
       tone(880, now + 0.50, 0.20);
@@ -153,7 +310,6 @@ function playZapChatRingtone() {
     });
 
     ringPattern();
-
     ringtoneInterval = setInterval(ringPattern, 2300);
 
   } catch (error) {
@@ -349,11 +505,8 @@ async function syncExistingPushSubscription() {
   }
 
   try {
-    const registration =
-      await registerPushServiceWorker();
-
+    const registration = await registerPushServiceWorker();
     await ensureCorrectPushSubscription(registration);
-
   } catch (error) {
     console.error("Push subscription sync failed:", error);
   }
@@ -395,8 +548,7 @@ async function enablePushNotifications() {
       throw new Error("Notification permission was not granted.");
     }
 
-    const registration =
-      await registerPushServiceWorker();
+    const registration = await registerPushServiceWorker();
 
     await ensureCorrectPushSubscription(registration);
 
@@ -413,10 +565,7 @@ async function enablePushNotifications() {
 }
 
 if ($("pushBtn")) {
-  $("pushBtn").addEventListener(
-    "click",
-    enablePushNotifications
-  );
+  $("pushBtn").addEventListener("click", enablePushNotifications);
 }
 
 /* =========================================
@@ -483,10 +632,12 @@ $("authForm").onsubmit = async event => {
 ========================================= */
 
 async function startApp() {
+  createWelcomeScreen();
+
   $("authScreen").hidden = true;
 
-  $("myName").textContent = currentUser.username;
-  $("myAvatar").textContent = initials(currentUser.username);
+  const app = $("app");
+  if (app) app.hidden = true;
 
   registerPushServiceWorker().catch(error => {
     console.error("Service worker setup failed:", error);
@@ -495,6 +646,9 @@ async function startApp() {
   await loadConversations();
   connectSocket();
   await syncExistingPushSubscription();
+
+  // Show the welcome screen instead of opening chats immediately.
+  showWelcomeScreen();
 }
 
 /* =========================================
@@ -515,8 +669,12 @@ async function loadConversations() {
 }
 
 function renderChats() {
-  const query = $("searchChats").value.trim().toLowerCase();
+  const search = $("searchChats");
   const list = $("chatList");
+
+  if (!search || !list) return;
+
+  const query = search.value.trim().toLowerCase();
 
   list.replaceChildren();
 
@@ -591,7 +749,9 @@ function renderChats() {
   });
 }
 
-$("searchChats").oninput = renderChats;
+if ($("searchChats")) {
+  $("searchChats").oninput = renderChats;
+}
 
 /* =========================================
    SOCKET.IO
@@ -663,8 +823,6 @@ function connectSocket() {
       }
     }
   });
-
-  /* VOICE EVENTS */
 
   socket.on("call:incoming", handleIncomingCall);
 
@@ -1044,7 +1202,6 @@ function handleIncomingCall(data) {
     incoming: true
   });
 
-  // Play the custom ZapChat ringtone.
   playZapChatRingtone();
 }
 
@@ -1461,7 +1618,7 @@ function appendMessageText(container, text) {
   const value = String(text ?? "");
 
   const urlPattern =
-    /((?:https?:\/\/|www\.)[^\s<>]+|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|app|dev|co|br|uk|me|info|biz|xyz)(?:\/[^\s<>]*)?)/gi;
+    /((?:https?:\/\/|www\.)[^\s<>]+|(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|app|dev|co|br|uk|me|info|biz|xyz)(?:\/[^\s<>]*)?)/gi;
 
   let lastIndex = 0;
   let match;
@@ -1485,7 +1642,6 @@ function appendMessageText(container, text) {
     );
 
     const link = document.createElement("a");
-
     link.textContent = linkText;
 
     link.href = /^https?:\/\//i.test(linkText)
@@ -1695,6 +1851,7 @@ $("logoutBtn").onclick = async () => {
   }
 
   stopZapChatRingtone();
+  hideWelcomeScreen();
 
   if (callUi) {
     callUi.overlay.style.display = "none";
@@ -1718,7 +1875,9 @@ $("logoutBtn").onclick = async () => {
   conversations = [];
   activeConversationId = null;
 
-  $("app").classList.remove("chat-open");
+  const app = $("app");
+  if (app) app.hidden = true;
+
   $("authScreen").hidden = false;
 
   showAuth("login");
@@ -1731,6 +1890,7 @@ $("logoutBtn").onclick = async () => {
 
 (async function initializeApp() {
   createCallUI();
+  createWelcomeScreen();
 
   try {
     const data = await api("/api/me");
@@ -1739,6 +1899,11 @@ $("logoutBtn").onclick = async () => {
     await startApp();
 
   } catch {
+    hideWelcomeScreen();
+
+    const app = $("app");
+    if (app) app.hidden = true;
+
     $("authScreen").hidden = false;
     await updatePushButton();
   }
