@@ -1,3 +1,4 @@
+const { rateLimit } = require("express-rate-limit");
 function requireAuth(req, res, next) {
   const token = req.cookies?.zapchat_token;
 
