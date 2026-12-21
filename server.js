@@ -1,3 +1,15 @@
+const http = require("http");
+const { Server } = require("socket.io");
+
+const app = express();
+const server = http.createServer(app);
+
+const io = new Server(server, {
+  cors: {
+    origin: true,
+    credentials: true
+  }
+});
 const { rateLimit } = require("express-rate-limit");
 function requireAuth(req, res, next) {
   const token = req.cookies?.zapchat_token;
