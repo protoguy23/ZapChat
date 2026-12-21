@@ -310,11 +310,83 @@ function finishCall(callId, reason = "ended") {
    WEB PUSH DELIVERY
 ========================================= */
 
+
 async function sendPushToUser(userId, notification = {}) {
   if (!pushEnabled) {
     console.log("Push disabled: VAPID keys missing.");
     return 0;
   }
+
+  try {
+    const result = await db.execute({
+      sql: `SELECT endpoint, subscription_json
+            FROM push_subscriptions
+            WHERE user_id = ?`,
+      args: [userId]
+    });
+
+    console.log("Push subscriptions found:", result.rows.length);
+
+    let sent = 0;
+
+    for (const row of result.rows) {
+      try {
+        const subscription = JSON.parse(row.subscription_json);
+
+        if (
+          !subscription.endpoint ||
+          !subscription.keys?.p256dh ||
+          !subscription.keys?.auth
+        ) {
+          throw new Error("Saved subscription is incomplete.");
+        }
+
+        await webpush.sendNotification(
+          subscription,
+          JSON.stringify({
+            title: notification.title || "ZapChat",
+            body: notification.body || "You received a new message!",
+            tag: notification.tag || "zapchat-message",
+            url: notification.url || "/"
+          })
+        );
+
+        sent++;
+        console.log("Push notification sent successfully.");
+
+      } catch (error) {
+        let endpointHost = "unknown";
+
+        try {
+          endpointHost = new URL(row.endpoint).hostname;
+        } catch {}
+
+        console.error("Push delivery error:", {
+          message: error.message,
+          statusCode: error.statusCode,
+          responseBody: error.body,
+          responseHeaders: error.headers,
+          endpointHost
+        });
+
+        if (error.statusCode === 404 || error.statusCode === 410) {
+          await db.execute({
+            sql: `DELETE FROM push_subscriptions
+                  WHERE endpoint = ?`,
+            args: [row.endpoint]
+          });
+
+          console.log("Expired push subscription removed.");
+        }
+      }
+    }
+
+    return sent;
+  } catch (error) {
+    console.error("Push lookup error:", error.message);
+    return 0;
+  }
+}
 
   try {
     const result = await db.execute({
