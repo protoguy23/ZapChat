@@ -1098,7 +1098,7 @@ io.on("connection", socket => {
       // Ring for 45 seconds, then mark it as missed.
       call.timer = setTimeout(() => {
         finishCall(callId, "missed");
-      }, 45000);
+      }, 300000);
 
       activeCalls.set(callId, call);
 
