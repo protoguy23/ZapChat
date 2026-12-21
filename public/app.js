@@ -1,7 +1,8 @@
+
 "use strict";
 
 /* =========================================
-   ZAPCHAT — MAIN APP + FIXED VOICE CALLS
+   ZAPCHAT — MAIN APP + VOICE CALLS + RINGTONE
 ========================================= */
 
 const $ = id => document.getElementById(id);
@@ -28,6 +29,10 @@ let callTimer = null;
 let callStartedAt = null;
 let isMuted = false;
 let callMessageTimer = null;
+
+/* RINGTONE STATE */
+let ringtoneContext = null;
+let ringtoneInterval = null;
 
 const ICE_SERVERS = [
   { urls: "stun:stun.l.google.com:19302" },
@@ -87,9 +92,93 @@ function makeId() {
     Math.random().toString(36).slice(2);
 }
 
+/* =========================================
+   ZAPCHAT CUSTOM RINGTONE
+========================================= */
+
+function playZapChatRingtone() {
+  stopZapChatRingtone();
+
+  const AudioContextClass =
+    window.AudioContext || window.webkitAudioContext;
+
+  if (!AudioContextClass) return;
+
+  try {
+    ringtoneContext = new AudioContextClass();
+
+    const ctx = ringtoneContext;
+
+    function tone(frequency, start, duration, volume = 0.12) {
+      if (!ringtoneContext || ctx.state === "closed") return;
+
+      const oscillator = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(frequency, start);
+
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(volume, start + 0.035);
+      gain.gain.setValueAtTime(
+        volume,
+        start + duration - 0.04
+      );
+      gain.gain.linearRampToValueAtTime(
+        0,
+        start + duration
+      );
+
+      oscillator.connect(gain);
+      gain.connect(ctx.destination);
+
+      oscillator.start(start);
+      oscillator.stop(start + duration);
+    }
+
+    function ringPattern() {
+      if (!ringtoneContext || ctx.state === "closed") return;
+
+      const now = ctx.currentTime;
+
+      // Original ZapChat electronic ringtone
+      tone(880, now, 0.20);
+      tone(1175, now + 0.24, 0.20);
+      tone(880, now + 0.50, 0.20);
+      tone(1175, now + 0.75, 0.32);
+    }
+
+    ctx.resume().catch(error => {
+      console.warn("Ringtone audio could not start:", error);
+    });
+
+    ringPattern();
+
+    ringtoneInterval = setInterval(ringPattern, 2300);
+
+  } catch (error) {
+    console.error("Ringtone error:", error);
+  }
+}
+
+function stopZapChatRingtone() {
+  if (ringtoneInterval) {
+    clearInterval(ringtoneInterval);
+    ringtoneInterval = null;
+  }
+
+  if (ringtoneContext) {
+    const ctx = ringtoneContext;
+    ringtoneContext = null;
+
+    if (ctx.state !== "closed") {
+      ctx.close().catch(console.error);
+    }
+  }
+}
 
 /* =========================================
-   WEB PUSH — VAPID KEY AUTO-SYNC FIX
+   WEB PUSH — VAPID KEY AUTO-SYNC
 ========================================= */
 
 function urlBase64ToUint8Array(base64String) {
@@ -159,11 +248,6 @@ async function savePushSubscription(subscription) {
   });
 }
 
-/*
-  Checks the current subscription against the server's
-  VAPID public key. Replaces outdated subscriptions.
-*/
-
 async function ensureCorrectPushSubscription(registration) {
   const expectedKey = await getServerPushKey();
 
@@ -176,7 +260,6 @@ async function ensureCorrectPushSubscription(registration) {
   ) {
     console.log("Old VAPID subscription detected.");
 
-    // Remove the old endpoint from the server database.
     try {
       await api("/api/push/unsubscribe", {
         method: "POST",
@@ -189,7 +272,6 @@ async function ensureCorrectPushSubscription(registration) {
     }
 
     await subscription.unsubscribe();
-
     subscription = null;
   }
 
@@ -247,6 +329,7 @@ async function updatePushButton() {
       : "Enable notifications";
 
     button.classList.toggle("enabled", enabled);
+
   } catch (error) {
     console.error("Push state check failed:", error);
     button.textContent = "Enable notifications";
@@ -254,12 +337,6 @@ async function updatePushButton() {
 
   button.disabled = false;
 }
-
-/*
-  IMPORTANT:
-  Also checks and repairs old subscriptions whenever
-  the user opens ZapChat.
-*/
 
 async function syncExistingPushSubscription() {
   if (
@@ -315,9 +392,7 @@ async function enablePushNotifications() {
     }
 
     if (permission !== "granted") {
-      throw new Error(
-        "Notification permission was not granted."
-      );
+      throw new Error("Notification permission was not granted.");
     }
 
     const registration =
@@ -329,11 +404,7 @@ async function enablePushNotifications() {
 
   } catch (error) {
     console.error("Enable notifications error:", error);
-
-    alert(
-      error.message ||
-      "Could not enable notifications."
-    );
+    alert(error.message || "Could not enable notifications.");
 
   } finally {
     pushBusy = false;
@@ -396,8 +467,10 @@ $("authForm").onsubmit = async event => {
 
     currentUser = data.user;
     await startApp();
+
   } catch (error) {
     $("authError").textContent = error.message;
+
   } finally {
     $("authSubmit").disabled = false;
     $("authSubmit").textContent =
@@ -598,6 +671,7 @@ function connectSocket() {
   socket.on("call:accepted", async data => {
     if (!activeCall || data.callId !== activeCall.callId) return;
 
+    stopZapChatRingtone();
     updateCallScreen("Connecting...");
 
     try {
@@ -610,6 +684,7 @@ function connectSocket() {
         type: "offer",
         sdp: peerConnection.localDescription.sdp
       });
+
     } catch (error) {
       console.error("Offer creation failed:", error);
       endCallWithMessage("Could not start the call.");
@@ -813,7 +888,6 @@ function updateCallScreen(status) {
   }
 }
 
-/* Keep the result visible briefly AFTER cleaning up the call. */
 function endCallWithMessage(message) {
   cleanupCall();
 
@@ -884,7 +958,10 @@ async function startVoiceCall() {
       );
     }
 
-    updateCallScreen("Requesting microphone...");
+    showCallScreen({
+      name: conversation.otherUser.username,
+      status: "Requesting microphone..."
+    });
 
     localStream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -966,12 +1043,17 @@ function handleIncomingCall(data) {
     status: "Incoming voice call...",
     incoming: true
   });
+
+  // Play the custom ZapChat ringtone.
+  playZapChatRingtone();
 }
 
 async function acceptCall() {
   if (!activeCall || activeCall.role !== "receiver") return;
 
   const callId = activeCall.callId;
+
+  stopZapChatRingtone();
 
   try {
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -1011,6 +1093,8 @@ async function acceptCall() {
 
 function declineCall() {
   if (!activeCall) return;
+
+  stopZapChatRingtone();
 
   const callId = activeCall.callId;
 
@@ -1066,7 +1150,6 @@ async function createPeerConnection() {
 
   peerConnection.onicecandidate = event => {
     if (event.candidate) {
-      // IMPORTANT: Server expects signal.type === "ice".
       sendCallSignal({
         type: "ice",
         candidate: event.candidate.toJSON()
@@ -1198,6 +1281,8 @@ function endCall() {
 
   const callId = activeCall.callId;
 
+  stopZapChatRingtone();
+
   if (socket?.connected) {
     socket.emit("call:end", { callId });
   }
@@ -1206,6 +1291,8 @@ function endCall() {
 }
 
 function cleanupCall() {
+  stopZapChatRingtone();
+
   clearInterval(callTimer);
   callTimer = null;
   callStartedAt = null;
@@ -1360,6 +1447,7 @@ async function openConversation(id) {
     if (socket) socket.emit("join_conversation", id);
 
     input.focus();
+
   } catch (error) {
     messages.textContent = error.message;
   }
@@ -1576,6 +1664,7 @@ $("userSearch").oninput = () => {
 
             renderChats();
             openConversation(conversation.id);
+
           } catch (error) {
             alert(error.message);
           }
@@ -1583,6 +1672,7 @@ $("userSearch").oninput = () => {
 
         results.append(row);
       });
+
     } catch (error) {
       $("userResults").textContent = error.message;
     }
@@ -1603,6 +1693,8 @@ $("logoutBtn").onclick = async () => {
 
     cleanupCall();
   }
+
+  stopZapChatRingtone();
 
   if (callUi) {
     callUi.overlay.style.display = "none";
@@ -1645,6 +1737,7 @@ $("logoutBtn").onclick = async () => {
 
     currentUser = data.user;
     await startApp();
+
   } catch {
     $("authScreen").hidden = false;
     await updatePushButton();
